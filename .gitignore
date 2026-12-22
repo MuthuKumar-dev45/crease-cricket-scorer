@@ -1,0 +1,16 @@
+/.cargo-cache/
+/target/
+/out/
+*.log
+*.apk
+*.idsig
+*.zip
+*.keystore
+*.jks
+local.properties
+matches.json
+matches.tmp
+/*.png
+/Crease.html
+/.idea/
+/.gradle/
