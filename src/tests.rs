@@ -319,3 +319,155 @@ fn old_data_loads() {
     assert_eq!(db.games[0].max_overs, 0);
     assert_eq!(db.games[0].score(0, &db.players).balls, 6);
 }
+#[test]
+fn coin_and_decision() {
+    let mut a = sample();
+    for flip in 0..2 {
+        for call in 0..2 {
+            for landed in 0..2 {
+                let c = Coin {
+                    flip,
+                    caller: 1 - flip,
+                    call,
+                    face: landed,
+                };
+                assert_eq!(c.winner(), if call == landed { 1 - flip } else { flip })
+            }
+        }
+    }
+    for c in ["new", "setup|0|1|2|1|1|0", "flip|1|0"] {
+        run(&mut a, c)
+    }
+    let winner = a.draft.toss;
+    run(&mut a, "order|1");
+    assert_eq!(a.draft.teams[1], winner);
+}
+#[test]
+fn free_hit_and_stands() {
+    let mut a = sample();
+    for c in [
+        "run 1",
+        "nb",
+        "extra|2|0",
+        "wide",
+        "extra|1",
+        "nb",
+        "extra|0|0",
+        "wicket",
+    ] {
+        run(&mut a, c)
+    }
+    assert!(a.is_free());
+    assert!(a.action(&["kind 0".into()]).is_err());
+    run(&mut a, "kind 3");
+    run(&mut a, "out|1|0|5");
+    assert!(!a.is_free());
+    run(&mut a, "batterin 2");
+    run(&mut a, "run 4");
+    let s = score(&a);
+    assert_eq!(s.stands.len(), 2);
+    assert_eq!(
+        (s.stands[0].total, s.stands[0].balls, s.stands[0].runs),
+        (6, 2, [1, 2])
+    );
+    assert_eq!(s.stands[1].total, 4);
+    for _ in 0..3 {
+        run(&mut a, "undo")
+    }
+    assert!(a.is_free());
+    run(&mut a, "run 6");
+    assert!(!a.is_free());
+}
+#[test]
+fn super_over_repeat_and_resume() {
+    let mut a = sample();
+    for c in [
+        "finish",
+        "start|4|5|0",
+        "finish",
+        "super",
+        "start|4|5|0",
+        "run 1",
+        "finish",
+        "start|0|1|4",
+        "run 1",
+        "finish",
+        "super",
+        "start|0|1|4",
+        "run 4",
+        "wicket",
+        "kind 0",
+        "out",
+        "batterin 2",
+        "wicket",
+        "kind 0",
+        "out",
+    ] {
+        run(&mut a, c)
+    }
+    assert_eq!(a.page, "break");
+    a.d = parse_backup(&serde_json::to_string(&a.d).unwrap()).unwrap();
+    run(&mut a, "open 0");
+    run(&mut a, "start|4|5|0");
+    run(&mut a, "run 6");
+    assert_eq!(a.page, "result");
+    assert!(a.page().contains("Super Over 2"));
+    assert_eq!(score(&a).total, 0);
+    for c in [
+        "poster",
+        "back",
+        "card",
+        "period 0",
+        "side 1",
+        "period 1",
+        "history",
+        "back",
+        "back",
+        "confirmundo",
+        "undo",
+    ] {
+        run(&mut a, c)
+    }
+    assert_eq!(a.page, "score");
+    assert_eq!(a.d.games[0].result(&a.d), "In progress");
+}
+#[test]
+fn invalid_backup_is_non_destructive() {
+    let mut a = sample();
+    run(&mut a, "light");
+    let json = serde_json::to_string(&a.d).unwrap();
+    assert!(parse_backup("not json").is_err());
+    let mut bad = serde_json::to_value(&a.d).unwrap();
+    bad["games"][0]["innings"][0]["open"][0] = serde_json::json!(900);
+    assert!(parse_backup(&bad.to_string()).is_err());
+    run(&mut a, "dark");
+    run(&mut a, "tab 4");
+    run(&mut a, "backup");
+    run(&mut a, &format!("restoredata|{json}"));
+    assert!(!a.d.light);
+    run(&mut a, "replace");
+    assert!(a.d.light);
+    assert_eq!(a.d.players.len(), 7);
+}
+#[test]
+fn stand_survives_strike_changes() {
+    let mut a = sample();
+    for cmd in [
+        "run 1",
+        "swap",
+        "run 6",
+        "retire",
+        "leave|0|0",
+        "batterin 3",
+        "byes",
+        "extra|2|0",
+        "stands",
+    ] {
+        run(&mut a, cmd)
+    }
+    let s = score(&a);
+    assert_eq!(s.stands.len(), 2);
+    assert_eq!(s.stands[0].runs, [7, 0]);
+    assert_eq!(s.stands[1].runs, [0, 0]);
+    assert_eq!(s.stands[1].total, 2);
+}

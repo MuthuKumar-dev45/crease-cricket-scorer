@@ -1,8 +1,22 @@
 # Crease
 
-**Offline cricket scoring for Android, built with Rust.** Create squads, set local rules and score a match ball by ball on one phone. No account or network connection is required.
+**Offline Android cricket scoring for gully matches.** Set your own rules, keep player records and share the result as an image. No account or network connection is needed to score.
 
-[Android test builds](https://github.com/MuthuKumar-dev45/crease-cricket-scorer/releases) · [Build from source](#build-from-source) · [Scoring rules](#scoring-rules)
+[Published releases](https://github.com/MuthuKumar-dev45/crease-cricket-scorer/releases) · [Screen gallery](#screen-gallery) · [Build from source](#build-from-source)
+
+## What's new in 1.1.0
+
+| Call the toss | Automatic free hit | Share a result |
+| :---: | :---: | :---: |
+| [![Call the toss](docs/screens/toss.jpg)](docs/screens/toss.jpg) | [![Automatic free hit](docs/screens/free-hit.jpg)](docs/screens/free-hit.jpg) | [![Share a result](docs/screens/poster.jpg)](docs/screens/poster.jpg) |
+
+1. **Coin toss.** Pick the team that flips. The other team calls Heads or Tails before the animation. The phone draws a random face. The winner chooses whether to bat or bowl. You can also record a physical toss.
+2. **Shareable match poster.** Open a completed match and tap **Match poster → Share image**. Pick WhatsApp or another app from the Android share sheet. **Save PNG** creates a 1080 × 1350 image with scores, awards and any deciding Super Over.
+3. **Backup and restore.** In **More → Backup & restore**, export a JSON file to a location you control. On another device, choose the file and review the counts before replacing local data. This is a replacement, not a merge. Keep the unencrypted file private. The import limit is 32 MB.
+4. **Super Overs.** On a tie, keep the tie or start a one-over decider. The chasing side bats first. Six legal balls, two wickets, exhaustion of available batters or reaching the target ends an innings. Another tie allows another round. Each round has its own scorecard. Career totals and match awards use regulation play.
+5. **Partnerships.** Tap the current stand to see individual contributions, extras, total runs and legal balls. Previous stands remain in the scorecard.
+6. **Automatic free hits.** A no-ball sets up a free hit. Wides and further no-balls carry it forward to the next legal delivery. Of the dismissal types supported here, only run out is available on a free hit.
+7. **Light and dark themes.** Choose a theme under **More**. Your preference is saved on this device.
 
 ## Start a match
 
@@ -36,7 +50,98 @@ For example, seven bowlers capped at one over each can cover seven overs. For a 
 
 Crease saves matches in the app's private storage. Install updates with the same signing key to keep data. **Uninstalling or clearing storage deletes local records.** Older matches without a bowler cap load as Unlimited and retain their scoring history.
 
-Google and phone sign-in, cloud backup and live sharing are not available. The scorer does not handle combined extra-plus-run-out deliveries, DLS, automatic free hits or super overs.
+Google and phone sign-in, automatic cloud sync, live broadcasting, tournaments, DLS and combined extra-plus-run-out deliveries are outside this version. Save a backup before switching devices or uninstalling.
+
+## Screen gallery
+
+These are previews of the app's Rust-rendered views with sample squads. Select a section to expand it and tap any image for the full view.
+
+<details>
+<summary>Start playing</summary>
+
+| Guest access | Resume a match | Light theme |
+| :---: | :---: | :---: |
+| [![Guest access](docs/screens/welcome.jpg)](docs/screens/welcome.jpg) | [![Resume a match](docs/screens/home.jpg)](docs/screens/home.jpg) | [![Light theme](docs/screens/light.jpg)](docs/screens/light.jpg) |
+
+| Teams | Create a team | Manage a squad |
+| :---: | :---: | :---: |
+| [![Teams](docs/screens/teams.jpg)](docs/screens/teams.jpg) | [![Create a team](docs/screens/create-team.jpg)](docs/screens/create-team.jpg) | [![Manage a squad](docs/screens/squad.jpg)](docs/screens/squad.jpg) |
+
+</details>
+
+<details>
+<summary>Player records</summary>
+
+| Add or reuse a player | All players | Career statistics |
+| :---: | :---: | :---: |
+| [![Add or reuse a player](docs/screens/add-player.jpg)](docs/screens/add-player.jpg) | [![All players](docs/screens/players.jpg)](docs/screens/players.jpg) | [![Career statistics](docs/screens/profile.jpg)](docs/screens/profile.jpg) |
+
+| Edit a profile | Change teams | Remove from squad |
+| :---: | :---: | :---: |
+| [![Edit a profile](docs/screens/edit.jpg)](docs/screens/edit.jpg) | [![Change teams](docs/screens/transfer.jpg)](docs/screens/transfer.jpg) | [![Remove from squad](docs/screens/remove.jpg)](docs/screens/remove.jpg) |
+
+</details>
+
+<details>
+<summary>Match setup</summary>
+
+| Match rules | Toss result | Manual toss |
+| :---: | :---: | :---: |
+| [![Match rules](docs/screens/settings.jpg)](docs/screens/settings.jpg) | [![Toss result](docs/screens/winner.jpg)](docs/screens/winner.jpg) | [![Manual toss](docs/screens/manual.jpg)](docs/screens/manual.jpg) |
+
+| Starting players | Review settings | Next bowler |
+| :---: | :---: | :---: |
+| [![Starting players](docs/screens/openers.jpg)](docs/screens/openers.jpg) | [![Review settings](docs/screens/rules.jpg)](docs/screens/rules.jpg) | [![Next bowler](docs/screens/bowler.jpg)](docs/screens/bowler.jpg) |
+
+</details>
+
+<details>
+<summary>Live scoring</summary>
+
+| Dark theme | Daylight scoring | Batting partnerships |
+| :---: | :---: | :---: |
+| [![Dark theme](docs/screens/live.jpg)](docs/screens/live.jpg) | [![Daylight scoring](docs/screens/light-score.jpg)](docs/screens/light-score.jpg) | [![Batting partnerships](docs/screens/partnership.jpg)](docs/screens/partnership.jpg) |
+
+| Wides | No-balls | Byes and leg byes |
+| :---: | :---: | :---: |
+| [![Wides](docs/screens/wide.jpg)](docs/screens/wide.jpg) | [![No-balls](docs/screens/no-ball.jpg)](docs/screens/no-ball.jpg) | [![Byes and leg byes](docs/screens/byes.jpg)](docs/screens/byes.jpg) |
+
+| Wicket type | Choose fielder | Run out |
+| :---: | :---: | :---: |
+| [![Wicket type](docs/screens/wicket.jpg)](docs/screens/wicket.jpg) | [![Choose fielder](docs/screens/caught.jpg)](docs/screens/caught.jpg) | [![Run out](docs/screens/run-out.jpg)](docs/screens/run-out.jpg) |
+
+| Next batter | Retirement | Correct the last action |
+| :---: | :---: | :---: |
+| [![Next batter](docs/screens/batter.jpg)](docs/screens/batter.jpg) | [![Retirement](docs/screens/retire.jpg)](docs/screens/retire.jpg) | [![Correct the last action](docs/screens/undo.jpg)](docs/screens/undo.jpg) |
+
+</details>
+
+<details>
+<summary>Innings and results</summary>
+
+| Close an innings | Innings break | Chase target |
+| :---: | :---: | :---: |
+| [![Close an innings](docs/screens/end.jpg)](docs/screens/end.jpg) | [![Innings break](docs/screens/break.jpg)](docs/screens/break.jpg) | [![Chase target](docs/screens/chase.jpg)](docs/screens/chase.jpg) |
+
+| Scorecard | Delivery history | Saved matches |
+| :---: | :---: | :---: |
+| [![Scorecard](docs/screens/card.jpg)](docs/screens/card.jpg) | [![Delivery history](docs/screens/history.jpg)](docs/screens/history.jpg) | [![Saved matches](docs/screens/matches.jpg)](docs/screens/matches.jpg) |
+
+| Tied match | Super Over | Result and awards |
+| :---: | :---: | :---: |
+| [![Tied match](docs/screens/tie.jpg)](docs/screens/tie.jpg) | [![Super Over](docs/screens/super-over.jpg)](docs/screens/super-over.jpg) | [![Result and awards](docs/screens/result.jpg)](docs/screens/result.jpg) |
+
+</details>
+
+<details>
+<summary>Preferences and backups</summary>
+
+| Preferences | Save a backup | Review before replacing |
+| :---: | :---: | :---: |
+| [![Preferences](docs/screens/more.jpg)](docs/screens/more.jpg) | [![Save a backup](docs/screens/backup.jpg)](docs/screens/backup.jpg) | [![Review before replacing](docs/screens/restore.jpg)](docs/screens/restore.jpg) |
+
+</details>
+
 
 ## Build from source
 
@@ -71,6 +176,9 @@ To install on one connected test device with USB debugging enabled, run
 | File | Responsibility |
 | --- | --- |
 | [src/app.rs](src/app.rs) | Rust scoring engine, navigation, views, player stats, awards, JSON storage and JNI entry point |
+| [src/features.rs](src/features.rs) | Toss, partnerships, Super Overs and match poster data |
+| [src/backup.rs](src/backup.rs) | Backup validation and event replay |
+| [android/PosterProvider.java](android/PosterProvider.java) | Read-only sharing of generated PNG images |
 | [src/tests.rs](src/tests.rs) | Scoring, over limits, match recovery, transfers and award tests |
 | [android/Main.java](android/Main.java) | Android Activity and local WebView bridge |
 | [assets/index.html](assets/index.html) | Glass styling, embedded graphics and touch gestures |
