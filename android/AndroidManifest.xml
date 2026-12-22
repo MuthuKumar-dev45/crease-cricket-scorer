@@ -1,6 +1,7 @@
-<manifest xmlns:android="http://schemas.android.com/apk/res/android" package="io.crease.local" android:versionCode="2" android:versionName="1.1">
+<manifest xmlns:android="http://schemas.android.com/apk/res/android" package="io.crease.local" android:versionCode="4" android:versionName="1.1.0">
 <uses-sdk android:minSdkVersion="26" android:targetSdkVersion="34"/>
 <application android:theme="@android:style/Theme.Material.NoActionBar" android:icon="@drawable/crease" android:label="Crease" android:allowBackup="false" android:usesCleartextTraffic="false" android:extractNativeLibs="true">
+<provider android:name=".PosterProvider" android:authorities="io.crease.local.posters" android:exported="false" android:grantUriPermissions="true"/>
 <activity android:name=".Main" android:exported="true" android:windowSoftInputMode="adjustResize" android:screenOrientation="portrait">
 <intent-filter><action android:name="android.intent.action.MAIN"/><category android:name="android.intent.category.LAUNCHER"/></intent-filter>
 </activity></application></manifest>
