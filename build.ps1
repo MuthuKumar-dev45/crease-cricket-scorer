@@ -1,9 +1,10 @@
+param([switch]$Unsigned)
 $ErrorActionPreference='Stop'
 Set-Location $PSScriptRoot
 $s=$env:ANDROID_HOME
 $bt="$s\build-tools\35.0.0"
 $jar="$s\platforms\android-34\android.jar"
-$env:JAVA_HOME="C:\Program Files\Android\Android Studio\jbr"
+if (!$Unsigned) { $env:JAVA_HOME="C:\Program Files\Android\Android Studio\jbr" }
 $env:Path="$env:JAVA_HOME\bin;$bt;$env:Path"
 $env:CARGO_HOME="$PWD\.cargo-cache"
 $ndk="$s\ndk\28.2.13676358\toolchains\llvm\prebuilt\windows-x86_64\bin"
@@ -26,5 +27,6 @@ Invoke-Checked aapt2 compile --dir android/res -o out/resources.zip
 Invoke-Checked aapt2 link -o out/base.apk -I $jar --manifest android/AndroidManifest.xml -A assets out/resources.zip
 Invoke-Checked jar uf out/base.apk -C out classes.dex -C out lib
 Invoke-Checked zipalign -f 4 out/base.apk out/aligned.apk
+if ($Unsigned) { return }
 Invoke-Checked apksigner.bat sign --ks "$HOME\.android\debug.keystore" --ks-pass pass:android --key-pass pass:android --out Crease.apk out/aligned.apk
 Invoke-Checked apksigner.bat verify --verbose Crease.apk
