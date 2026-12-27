@@ -6,6 +6,8 @@ use std::io::Read;
 
 #[derive(Serialize, Deserialize)]
 struct Room {
+    #[serde(default)]
+    ui: Option<App>,
     owner: String,
     view: String,
     editor: String,
@@ -130,6 +132,33 @@ fn board(d: &Db) -> Value {
     json!({"title":format!("{} vs {}",d.teams[g.teams[j]],d.teams[g.teams[1-j]]),"score":format!("{}/{}",s.total,s.wickets),"overs":format!("{target}{} / {} ov",ov(s.balls),g.overs),"state":root.result(d),"bat":bat,"bowler":d.players[s.bowler].name,"free":s.free_hit,"log":s.log.iter().rev().take(12).collect::<Vec<_>>(),"actions":actions})
 }
 fn api(db: &Connection, v: Value) -> Result<Value, &'static str> {
+    if v["op"] == "join" {
+        let code = v["code"].as_str().ok_or(BAD)?;
+        if code.len() != 14 || !code.bytes().all(|b| b.is_ascii_hexdigit()) {
+            return Err("Check the app code");
+        }
+        let mut q = db
+            .prepare("SELECT id,body FROM rooms WHERE substr(id,1,8)=?")
+            .map_err(|_| BAD)?;
+        let mut rows = q.query([&code[..8]]).map_err(|_| BAD)?;
+        let row = rows
+            .next()
+            .map_err(|_| BAD)?
+            .ok_or("Invalid or expired code")?;
+        let id: String = row.get(0).map_err(|_| BAD)?;
+        let raw: String = row.get(1).map_err(|_| BAD)?;
+        if rows.next().map_err(|_| BAD)?.is_some() {
+            return Err("Use the viewer link");
+        }
+        let r: Room = serde_json::from_str(&raw).map_err(|_| BAD)?;
+        drop(rows);
+        let mut reply = api(
+            db,
+            json!({"id":id,"op":"request","key":r.view,"code":&code[8..]}),
+        )?;
+        reply["id"] = json!(id);
+        return Ok(reply);
+    }
     let id = v["id"].as_str().ok_or("Invalid room")?;
     if id.len() != 32 || !id.bytes().all(|b| b.is_ascii_hexdigit()) {
         return Err("Invalid room");
@@ -154,6 +183,7 @@ fn api(db: &Connection, v: Value) -> Result<Value, &'static str> {
             return Err("Server capacity");
         }
         Room {
+            ui: None,
             owner: key.into(),
             view: random(),
             editor: String::new(),
@@ -168,6 +198,9 @@ fn api(db: &Connection, v: Value) -> Result<Value, &'static str> {
     let owner = key == room.owner;
     let editor = !key.is_empty() && key == room.editor;
     let viewer = key == room.view;
+    if op == "app" && !key.is_empty() && key == room.request && room.expiry > now() {
+        return Ok(json!({"pending":true}));
+    }
     if !owner && !editor && !viewer {
         return Err("Access revoked");
     }
@@ -194,7 +227,99 @@ fn api(db: &Connection, v: Value) -> Result<Value, &'static str> {
                 reply = json!({"error":"Incorrect code"})
             }
         }
+        "release" if editor => {
+            room.ui = None;
+            room.editor.clear();
+            room.rev += 1;
+            reply = json!({"released":true});
+        }
+        "app" if editor => {
+            let mut a = room.ui.take().unwrap_or_default();
+            a.d = room.data;
+            if a.page.is_empty() {
+                a.resume()
+            }
+            a.msg.clear();
+            if !v["args"].is_null() {
+                if v["rev"] != room.rev {
+                    return Err("Score changed. Refresh");
+                }
+                let args: Vec<String> =
+                    serde_json::from_value(v["args"].clone()).map_err(|_| BAD)?;
+                let cmd = args.first().ok_or(BAD)?;
+                let op = cmd.split_whitespace().next().ok_or(BAD)?;
+                if !matches!(
+                    op,
+                    "back"
+                        | "period"
+                        | "side"
+                        | "card"
+                        | "poster"
+                        | "stands"
+                        | "history"
+                        | "changebowler"
+                        | "late"
+                        | "rules"
+                        | "wide"
+                        | "nb"
+                        | "byes"
+                        | "wicket"
+                        | "retire"
+                        | "confirmundo"
+                        | "end"
+                        | "super"
+                        | "start"
+                        | "run"
+                        | "swap"
+                        | "extra"
+                        | "leave"
+                        | "kind"
+                        | "out"
+                        | "batterin"
+                        | "bowlin"
+                        | "switch"
+                        | "finish"
+                        | "join"
+                        | "undo"
+                ) || (op != "back" && !a.page().contains(&format!("data-a=\"{cmd}\"")))
+                    || (op == "back" && a.stack.is_empty())
+                    || a.stack.len() > 32 && op != "back"
+                {
+                    return Err("Unavailable");
+                }
+                if op == "join"
+                    && (args.len() != 5
+                        || args[4] != "0"
+                        || args[1].parse::<usize>().unwrap_or(2) > 1
+                        || args[2].parse::<usize>().ok().is_none_or(|i| {
+                            i != NONE
+                                && !a.d.games[0].active().squads.iter().any(|s| s.contains(&i))
+                        }))
+                {
+                    return Err("Match players only");
+                }
+                if op == "join" && a.page != "late" {
+                    return Err(BAD);
+                }
+                a.action(&args)?;
+                if a.page == "home" {
+                    a.resume()
+                }
+                if serde_json::to_vec(&a.d).map_err(|_| BAD)?.len() > 480000 {
+                    return Err("Match too large");
+                }
+                snapshot(&json!(a.d))?;
+                room.rev += 1;
+            } else {
+                save = false
+            }
+            let _ = a.page();
+            reply = json!({"rev":room.rev,"screen":serde_json::to_string(&a).map_err(|_|BAD)?});
+            room.data = std::mem::take(&mut a.d);
+            room.ui = Some(a);
+        }
         "score" if editor => {
+            room.ui = None;
             if v["rev"] != room.rev {
                 return Err("Score changed. Refresh");
             }
@@ -234,9 +359,11 @@ fn api(db: &Connection, v: Value) -> Result<Value, &'static str> {
                         && v["confirm"] == room.request[..8]
                         && v["rev"] == room.rev =>
                 {
+                    room.ui = None;
                     room.editor = std::mem::take(&mut room.request)
                 }
                 "take" => {
+                    room.ui = None;
                     room.editor.clear();
                     room.code.clear();
                     room.request.clear()
@@ -312,4 +439,75 @@ fn main() {
         }
         let _ = req.respond(response);
     }
+}
+#[test]
+#[cfg(unix)]
+fn app_handoff() {
+    let db = Connection::open_in_memory().unwrap();
+    db.execute_batch("CREATE TABLE rooms(id TEXT PRIMARY KEY,body TEXT,t INTEGER)")
+        .unwrap();
+    let owner = "o".repeat(64);
+    let id = "a".repeat(32);
+    let mut sample = tests::sample();
+    let data: Value = serde_json::from_str(&sample.snapshot(0)).unwrap();
+    let call = |op: &str, key: &str, rev: u64, args: Value| {
+        api(
+            &db,
+            json!({"op":op,"id":id,"key":key,"rev":rev,"args":args}),
+        )
+    };
+    api(&db, json!({"op":"create","id":id,"key":owner,"data":data})).unwrap();
+    let invite = call("invite", &owner, 1, Value::Null).unwrap();
+    let code = format!("aaaaaaaa{}", invite["code"].as_str().unwrap());
+    let join = json!({"op":"join","code":code});
+    let ticket = api(&db, join.clone()).unwrap();
+    let k = ticket["ticket"].as_str().unwrap();
+    assert!(api(&db, join).is_err());
+    assert_eq!(
+        call("app", k, 1, json!(["run 4"])).unwrap()["pending"],
+        true
+    );
+    api(
+        &db,
+        json!({"op":"approve","id":id,"key":owner,"rev":1,"confirm":&k[..8]}),
+    )
+    .unwrap();
+    assert!(call("sync", &owner, 1, Value::Null).is_err());
+    assert!(call("invite", k, 1, Value::Null).is_err());
+    assert!(call("app", k, 1, json!(["sharing"])).is_err());
+    let mut rev = 1;
+    for cmd in [
+        "run 4",
+        "wide",
+        "extra|2",
+        "changebowler",
+        "switch 5",
+        "late",
+        "join|0|18446744073709551615|New|0",
+        "card",
+        "back",
+        "wicket",
+        "kind 0",
+        "out",
+        "batterin 2",
+        "confirmundo",
+        "undo",
+    ] {
+        let r = call("app", k, rev, json!(cmd.split('|').collect::<Vec<_>>())).expect(cmd);
+        assert!(call("app", k, rev, json!(["run 4"])).is_err());
+        rev += 1;
+        let view: App = serde_json::from_str(r["screen"].as_str().unwrap()).unwrap();
+        assert!(!view.page().is_empty());
+        let remote = call("state", &owner, 0, Value::Null).unwrap();
+        sample
+            .action(&["remote 0".into(), remote["game"].to_string()])
+            .unwrap();
+    }
+    assert_eq!(sample.d.players.last().unwrap().name, "New");
+    assert_eq!(
+        sample.d.games[0].score(0, &sample.d.players).total,
+        6 + sample.d.games[0].wide
+    );
+    call("release", k, rev, Value::Null).unwrap();
+    assert!(call("app", k, rev, Value::Null).is_err());
 }

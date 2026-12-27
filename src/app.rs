@@ -582,7 +582,7 @@ fn table(cols: &str, rows: Vec<Vec<String>>) -> String {
     out + "</table>"
 }
 macro_rules! cells{($($v:expr),*)=>{vec![$($v.to_string()),*]}}
-#[derive(Default, Clone)]
+#[derive(Default, Clone, Serialize, Deserialize)]
 struct App {
     period: usize,
     pending: Option<Db>,
@@ -767,6 +767,7 @@ if let Some((i,g))=d.games.iter().enumerate().rev().find(|(_,g)|g.result(d)=="In
 let g=g.active();let j=g.innings.len()-1;let s=g.score(j,&d.players);
 out+=&hero(format!("<span class=pill>● In progress</span><p>{} vs {}</p><div class=big>{}/{}</div><p>{} / {} ov · {} ★ &nbsp; {}</p>{}",d.team(g.teams[j]),d.team(g.teams[1-j]),s.total,s.wickets,ov(s.balls),g.overs,d.name(s.pair[0]),if g.squads[j].len()>1{d.name(s.pair[1])}else{String::new()},grid(mainb("Resume",&format!("open {i}"))+&b("Scorecard",&format!("quick {i}")),2)))}
 else{out+=&hero("<h2>Ready for the first ball?</h2><p>Pick any two squads. Set your own overs and extras.</p><br>".to_owned()+&mainb("Start a match →","new"))}
+if self.real.is_none(){out+=&b("Join as scorer · Enter code","joinLive")}
 out+=&grid(b("@i5 New match","new")+&b("@i1 Create team","create"),2);out+=&row("<h3>My squads</h3>",&tap("All teams","tab 1"));
 out+=&card(if d.teams.is_empty(){"<p>Create two teams and add at least one player to each.</p>".into()}else{(0..d.teams.len().min(2)).map(|i|d.team_line(i)).collect()});
 if !d.games.is_empty(){out+=&row("<h3>Recent matches</h3>",&tap("History","tab 3"));out+=&card((0..d.games.len()).rev().take(2).map(|i|d.summary(i)).collect())}},
@@ -1643,6 +1644,11 @@ _=>String::new()};
         Ok(())
     }
     fn dispatch(&mut self, path: &std::path::Path, args: Vec<String>) -> String {
+        if args[0]=="editorView" {
+            let mut guest:App=serde_json::from_str(&args[1]).unwrap();
+            guest.d.light=self.d.light;
+            return serde_json::to_string(&(guest.page(),-1,&guest.page,&guest.msg,self.d.light,0,false)).unwrap();
+        }
         if args[0].starts_with("snapshot ") {
             let i = args[0][9..].parse::<usize>().unwrap_or(NONE);
             return self.snapshot(i);

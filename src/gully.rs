@@ -201,16 +201,43 @@ impl App {
                 let remote = data.games.first().ok_or(BAD)?;
                 let local = self.d.games.get_mut(arg).ok_or(BAD)?;
                 if local.teams != remote.teams
-                    || local.squads != remote.squads
-                    || remote
-                        .active()
-                        .squads
-                        .iter()
-                        .flatten()
-                        .any(|&i| i >= self.d.players.len())
+                    || local.squads.iter().zip(&remote.squads).any(|(old, new)| {
+                        !new.starts_with(old)
+                            && !(old.starts_with(new)
+                                && old[new.len()..].iter().all(|id| {
+                                    local.innings.iter().any(|inn| {
+                                        inn.events
+                                            .iter()
+                                            .any(|e| matches!(e,Event::Join(i) if i==id))
+                                    })
+                                }))
+                    })
                 {
                     return Err("Match changed. Review before syncing");
                 }
+                // Editor additions are append-only. Never assign a late arrival to
+                // a local player ID created independently during the handoff.
+                for i in remote
+                    .squads
+                    .iter()
+                    .chain(remote.active().squads.iter())
+                    .flatten()
+                    .copied()
+                {
+                    if !local
+                        .squads
+                        .iter()
+                        .chain(local.active().squads.iter())
+                        .any(|s| s.contains(&i))
+                        && i < self.d.players.len()
+                        && self.d.players[i].name != data.players[i].name
+                    {
+                        return Err("Player conflict. Review before syncing");
+                    }
+                }
+                self.d
+                    .players
+                    .extend(data.players.into_iter().skip(self.d.players.len()));
                 *local = remote.clone();
                 if self.game == arg
                     && matches!(

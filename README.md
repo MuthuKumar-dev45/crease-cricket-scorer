@@ -33,6 +33,18 @@ For a scoring handoff, send the six-digit code privately. It expires after ten m
 |---|---|---|
 | ![home](docs/screens/home.jpg) | ![light-score](docs/screens/light-score.jpg) | ![profile](docs/screens/profile.jpg) |
 
+### Score from another Android phone
+
+1. The owner opens **Live sharing → New scorer code**. Send the app code privately. The shorter six-digit code is for the web viewer.
+2. On the second phone open **Home → Join as scorer**, enter the app code and request access. Both codes share a ten-minute expiry and a single use.
+3. Compare the eight-character confirmation ID with the owner. The owner approves the matching request. The owner can still watch and take scoring back.
+4. Use the regular scoring screens for deliveries, extras, dismissals, retirements, strike swaps, bowler changes, late arrivals, undo, innings transitions, Super Overs, scorecards and match posters. New players are match-only. Access management stays with the owner.
+5. Tap **Return to owner** when finished. Leaving the screen keeps the assignment. Reopen **Join as scorer** to resume. After a connection error, refresh and verify the last ball before retrying.
+
+The guest needs internet for each action. The service applies the same Rust scoring rules with revision checks. The match stays separate from the guest's local records. Joining never requires a Google account or SMS.
+
+<img src="docs/screens/app-editor.jpg" width="290" alt="Android guest scorer with return-to-owner control">
+
 ## Optional live service
 
 On Linux run `CARGO_TARGET_DIR=$HOME/crease/target cargo build --locked --release --manifest-path live/Cargo.toml`. See `live/crease-live.service` for a user service example. Keep the SQLite database private and proxy the loopback listener on port 4387 through HTTPS. Set `CREASE_LIVE_URL` to the public HTTPS origin before building Android. Keep credentials out of the app and repository.

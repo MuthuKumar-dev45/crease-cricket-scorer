@@ -125,6 +125,7 @@ public final class Main extends Activity {
   getWindow().setStatusBarColor(0xff112452);
   getWindow().setNavigationBarColor(0xff12203d);
   w=new WebView(this);
+  w.setWebChromeClient(new WebChromeClient());
   w.setBackgroundColor(0xff101937);
   w.getSettings().setJavaScriptEnabled(true);w.getSettings().setDomStorageEnabled(true);
   w.getSettings().setAllowContentAccess(false);

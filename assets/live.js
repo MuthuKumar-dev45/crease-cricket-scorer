@@ -12,7 +12,7 @@ function drawLive(){
  const button=(name,op)=>'<button class="btn" data-a="'+op+'">'+name+'</button>'
  box.innerHTML='<p id="net"></p><div class="grid">'+button('Viewer link','viewer')+button('Refresh','state')+'</div>'+
  (r.remote?button('Take back scoring','take'):r.confirm?'<h3>Confirm device · '+r.confirm+'</h3><p>Check this ID with your scorer first.</p>'+button('Approve handover','approve')+button('Decline','take'):
- (r.code?'<h2 class=center>'+r.code+'</h2><p>Open the viewer link → Request scoring access. Send this one-use code separately. Valid up to 10 minutes.</p>':'')+button('New scorer code','invite'))+
+ (r.code?'<p>App · Home → Join as scorer</p><h3>'+r.id.slice(0,8)+'-'+r.code+'</h3><p>Web · Viewer link → Request scoring access</p><h2>'+r.code+'</h2><p>Send one code privately. Single use · 10 minutes.</p>':'')+button('New scorer code','invite'))+
  '<br>'+button('Reset viewer link','rotate')+button('Stop sharing','stop')
  document.getElementById('net').textContent=r.status||'Connecting…'
 }
@@ -45,15 +45,19 @@ async function sync(i,op=''){
   const response=Android.run(JSON.stringify(['remote '+i,JSON.stringify(v.game)]))
   if(JSON.parse(response)[3])throw Error(JSON.parse(response)[3])
   r.sent=snap(i)
-  if(+i===matchId&&JSON.parse(response)[2]!==last){if(document.getElementById('sharing'))Android.run('["sharing"]');else renderResponse(response)}else if(+i===matchId&&!document.getElementById('sharing'))renderResponse(response)
+  if(!editing&&+i===matchId&&JSON.parse(response)[2]!==last){if(document.getElementById('sharing'))Android.run('["sharing"]');else renderResponse(response)}else if(!editing&&+i===matchId&&!document.getElementById('sharing'))renderResponse(response)
  }
  if(body.data)r.sent=raw
  if(op==='state')r.conflict=false
  Object.assign(r,{rev:v.rev,view:v.view,remote:v.remote,confirm:v.confirm,code:v.code,lock:false,status:v.remote?'Guest scoring · Owner read only':'Synced · Owner scoring'})
  }catch(e){r.status=e.message}
- finally{busy.delete(i);persist();if(+i===matchId){drawLive();const tag=document.querySelector('.liveStatus');if(tag)tag.textContent=r.status}}
+ finally{busy.delete(i);persist();if(!editing&&+i===matchId){drawLive();const tag=document.querySelector('.liveStatus');if(tag)tag.textContent=r.status}}
 }
 function onlineAction(action){
+ if(scorerAction(action))return true
+ if(!practice&&['saveplayer','join'].includes(action)&&Object.values(rooms).some(r=>r.remote||r.lock)){
+ info('Take back scoring before adding players');return true
+ }
  let r=rooms[matchId]
  if(action==='publish'){
  if(practice||!Android.host()){info('Live sharing requires a configured match outside practice');return true}
@@ -74,6 +78,7 @@ function onlineAction(action){
  return false
 }
 function refreshLive(){
+ if(editing){scorerBar();return}
  drawLive()
  if(practice)return
  const r=rooms[matchId]
@@ -83,9 +88,109 @@ function refreshLive(){
  target.prepend(el)
  }
 }
-setInterval(()=>{if(document.hidden||practice)return
+setInterval(()=>{if(document.hidden||practice||editing)return
  for(const i of Object.keys(rooms)){
  const r=rooms[i]
  if(r.remote||r.lock||r.sent!==snap(i)||(+i===matchId&&last==='sharing'))sync(i)
  }
 },4200)
+
+// The owner database is never replaced. Only the service applies editor actions.
+let session=JSON.parse(localStorage.getItem('scorer')||'null'),editing=false,editorBusy=false,depth=0
+function remember(s){
+ session=s
+ if(s)localStorage.setItem('scorer',JSON.stringify(s))
+ else localStorage.removeItem('scorer')
+}
+function exitEditor(message){
+ editing=false
+ run('tab 0')
+ if(message)info(message)
+}
+function joinPanel(){
+ const panel=document.createElement('div')
+ panel.className='sheet'
+ panel.id='joinPanel'
+ panel.innerHTML='<section><h2>Join as scorer</h2>'+
+ (session?'<p id="pending">Checking access…</p><button class=btn data-a="checkEditor">Check access</button>':
+ '<p>Enter the app code from the match owner.</p><input id="appCode" placeholder="XXXXXXXX-000000" maxlength="18" autocomplete="off" autocapitalize="none"><button class=btn data-a="requestEditor">Request access</button>')+
+ '<button class=btn data-a="back">Close</button></section>'
+ document.querySelector('main').append(panel)
+ if(session)editorCall()
+}
+async function editorCall(args,release=false){
+ if(editorBusy)return
+ editorBusy=true
+ try{
+ if(!session){
+ const code=document.getElementById('appCode').value.replace(/[-\s]/g,'').toLowerCase()
+ if(!/^[a-f0-9]{8}\d{6}$/.test(code))throw Error('Enter the complete app code')
+ const v=await request({op:'join',code})
+ if(!v.ticket)throw Error(v.error||'Request failed')
+ remember({key:v.ticket,id:v.id})
+ document.getElementById('joinPanel')?.remove()
+ joinPanel()
+ }
+ const v=await request({...session,op:release?'release':'app',args})
+ if(v.error){
+ if(['Access revoked','Room unavailable'].includes(v.error)){
+ remember(null);exitEditor('Scoring access ended');return
+ }
+ throw Error(v.error)
+ }
+ if(v.pending){
+ document.getElementById('pending').textContent='Waiting for owner · Confirm '+session.key.slice(0,8)+' with the owner'
+ return
+ }
+ if(v.released){remember(null);exitEditor('Scoring returned to owner');return}
+ if(!v.screen)throw Error('Refresh to check access')
+ const response=Android.run(JSON.stringify(['editorView',v.screen]))
+ const view=JSON.parse(v.screen)
+ depth=view.stack.length
+ remember({...session,rev:v.rev})
+ editing=true
+ renderResponse(response)
+ if(last==='late'){
+ const fields=document.querySelectorAll('.sheet select')
+ for(const o of Array.from(fields[1].options).slice(1))if(!view.d.players[o.value]||view.d.players[o.value].name==='–')o.remove()
+ fields[2].disabled=true
+ }
+ }catch(e){info(e.message+' · Refresh before retrying')}
+ finally{editorBusy=false}
+}
+function scorerAction(action){
+ if(document.getElementById('joinPanel')){
+ if(action==='back'&&!editorBusy)document.getElementById('joinPanel').remove()
+ if(['checkEditor','requestEditor'].includes(action))editorCall()
+ return true
+ }
+ if(!editing){
+ if(action!=='joinLive')return false
+ if(!Android.host())info('Live service not configured')
+ else joinPanel()
+ return true
+ }
+ if(editorBusy)return true
+ if(action==='share'||action==='savepng'){
+ const c=document.getElementById('poster')
+ if(c)Android.files(action,c.toDataURL('image/png').split(',')[1])
+ }else if(action==='returnOwner'){
+ if(confirm('Return scoring to the owner?'))editorCall(null,true)
+ }else if(action==='checkEditor')editorCall()
+ else if(action==='tab 0'||action==='back'&&!depth)exitEditor('Use Join as scorer to resume')
+ else editorCall([action,...Array.from(document.querySelectorAll('input,select'),x=>x.value)])
+ return true
+}
+function scorerBar(){
+ document.querySelectorAll('[data-a="sharing"],[data-a^="person "]').forEach(b=>{
+ if(b.dataset.a==='sharing')b.remove()
+ else {b.removeAttribute('data-a');b.disabled=true}
+ })
+ const bar=document.createElement('div')
+ bar.className='grid'
+ bar.innerHTML='<button class=btn data-a="checkEditor">Scorer · Refresh</button><button class=btn data-a="returnOwner">Return to owner</button>'
+ ;(document.querySelector('.sheet section')||document.querySelector('main')).prepend(bar)
+}
+setInterval(()=>{
+ if(!document.hidden&&!editorBusy&&session&&document.getElementById('pending'))editorCall()
+},3500)

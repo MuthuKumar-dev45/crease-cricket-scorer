@@ -4,7 +4,7 @@ fn run(x: &mut App, a: &str) {
     x.action(&cmd).unwrap();
     assert!(!x.page().is_empty(), "{a}");
 }
-fn sample() -> App {
+pub(super) fn sample() -> App {
     let mut a = App::default();
     for s in [
         "init",
