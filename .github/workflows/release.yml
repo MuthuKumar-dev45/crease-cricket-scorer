@@ -1,0 +1,111 @@
+name: Android release
+on:
+  pull_request:
+    branches: [main]
+    types: [opened, synchronize, reopened, closed]
+
+permissions:
+  contents: read
+
+jobs:
+  build:
+    if: github.event.action != 'closed' || (github.event.pull_request.merged && github.event.pull_request.head.ref != 'codex/auto-release')
+    runs-on: windows-2025
+    timeout-minutes: 40
+    outputs:
+      version: ${{ steps.version.outputs.version }}
+      artifact: ${{ steps.apk.outputs.artifact-id }}
+      code: ${{ steps.version.outputs.code }}
+    steps:
+      - uses: actions/checkout@v4
+        with:
+          fetch-depth: 0
+          persist-credentials: false
+      - id: version
+        shell: pwsh
+        run: ./ci/version.ps1
+      - name: Test and build both Android ABIs
+        shell: pwsh
+        env:
+          CREASE_LIVE_URL: ${{ vars.CREASE_LIVE_URL }}
+        run: |
+          $env:JAVA_HOME=$env:JAVA_HOME_17_X64
+          $env:Path="$env:JAVA_HOME\bin;$env:Path"
+          if ((Test-Path assets/live.js) -and !$env:CREASE_LIVE_URL) { throw 'Missing live origin' }
+          & "$env:ANDROID_HOME\cmdline-tools\latest\bin\sdkmanager.bat" 'platforms;android-34' 'build-tools;35.0.0' 'ndk;28.2.13676358'
+          if ($LASTEXITCODE) { throw 'SDK install failed' }
+          rustup target add aarch64-linux-android x86_64-linux-android
+          if ($LASTEXITCODE) { throw 'Rust targets failed' }
+          cargo test --lib --locked
+          if ($LASTEXITCODE) { throw 'Tests failed' }
+          ./build.ps1 -Unsigned
+      - id: apk
+        uses: actions/upload-artifact@v4
+        if: github.event.pull_request.merged
+        with:
+          name: unsigned-${{ github.run_attempt }}
+          path: out/aligned.apk
+          if-no-files-found: error
+          retention-days: 3
+
+  publish:
+    needs: build
+    if: github.event.pull_request.merged && github.ref == 'refs/heads/main'
+    environment: android-release
+    runs-on: ubuntu-24.04
+    timeout-minutes: 15
+    permissions:
+      contents: write
+    env:
+      VERSION: ${{ needs.build.outputs.version }}
+      CODE: ${{ needs.build.outputs.code }}
+    steps:
+      - uses: actions/download-artifact@v4
+        with:
+          artifact-ids: ${{ needs.build.outputs.artifact }}
+          merge-multiple: true
+      - name: Sign and verify the existing Crease certificate
+        env:
+          SIGNING_KEY: ${{ secrets.ANDROID_KEYSTORE_BASE64 }}
+        run: |
+          set -euo pipefail
+          umask 077
+          ks=$(mktemp)
+          trap 'rm -f "$ks"' EXIT
+          printf '%s' "$SIGNING_KEY" | base64 --decode > "$ks"
+          unset SIGNING_KEY
+          tools="$ANDROID_HOME/build-tools/35.0.0"
+          apk="Crease-$VERSION.apk"
+          "$tools/apksigner" sign --ks "$ks" --ks-pass pass:android --key-pass pass:android --out "$apk" aligned.apk
+          "$tools/apksigner" verify --print-certs "$apk" > certificate.txt
+          grep -Fxq 'Signer #1 certificate SHA-256 digest: 44b80f1f79006060ac3d2a068be8e1b1867f53d8513ca3dd0fb1b3f2a4edbc8e' certificate.txt
+          "$tools/aapt2" dump badging "$apk" > info.txt
+          grep -Fq "package: name='io.crease.local' versionCode='$CODE' versionName='$VERSION'" info.txt
+          sha256sum "$apk" > "$apk.sha256"
+      - name: Publish APK and merged PR notes
+        env:
+          GH_TOKEN: ${{ github.token }}
+          GH_REPO: ${{ github.repository }}
+        run: |
+          set -euo pipefail
+          tag="v$VERSION"
+          apk="Crease-$VERSION.apk"
+          python3 - <<'PY'
+          import json, os, pathlib
+          env = os.environ
+          pr = json.loads(pathlib.Path(env['GITHUB_EVENT_PATH']).read_text())['pull_request']
+          repo, version, sha = env['GH_REPO'], env['VERSION'], env['GITHUB_SHA']
+          assert pr['merged'] and pr['merge_commit_sha'] == sha
+          url = f'https://github.com/{repo}/releases/download/v{version}/Crease-{version}.apk'
+          notes = (pr['body'] or '').replace(f'raw.githubusercontent.com/{repo}/develop/', f'raw.githubusercontent.com/{repo}/{sha}/')
+          text = f"[Download Crease {version} for Android]({url}) · Build {env['CODE']}\n\nInstall over your existing app to keep matches. Export a backup before updating.\n\n## {pr['title']} (#{pr['number']})\n\n{notes}"
+          pathlib.Path('notes.md').write_text(text[:120000])
+          PY
+          if gh release view "$tag" --json isDraft,targetCommitish > current.json; then
+            jq -e --arg sha "$GITHUB_SHA" '.isDraft and .targetCommitish == $sha' current.json
+          else
+            gh release create "$tag" --draft --target "$GITHUB_SHA" --title "Crease $VERSION" --notes-file notes.md
+          fi
+          gh release upload "$tag" "$apk" "$apk.sha256" --clobber
+          gh release edit "$tag" --draft=false --notes-file notes.md
+
