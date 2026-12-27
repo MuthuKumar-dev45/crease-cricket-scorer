@@ -14,3 +14,8 @@ matches.tmp
 /Crease.html
 /.idea/
 /.gradle/
+/live/target/
+*.db*
+.env
+*backup*.json
+live-url.txt

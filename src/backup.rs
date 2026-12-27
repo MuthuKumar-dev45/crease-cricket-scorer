@@ -6,9 +6,12 @@ fn parse_backup(json: &str) -> Result<Db, &'static str> {
     let d: Db = serde_json::from_str(json).map_err(|_| BAD)?;
     let valid = |s: &str| !s.trim().is_empty() && s.chars().count() <= 64;
     if d.teams.iter().any(|s| !valid(s))
-        || d.players
-            .iter()
-            .any(|p| !valid(&p.name) || p.team.is_some_and(|t| t >= d.teams.len()))
+        || d.players.iter().any(|p| {
+            !valid_photo(&p.photo)
+                || p.others.iter().any(|&i| i >= d.teams.len())
+                || !valid(&p.name)
+                || p.team.is_some_and(|t| t >= d.teams.len())
+        })
     {
         return Err(BAD);
     }
@@ -54,6 +57,7 @@ fn parse_backup(json: &str) -> Result<Db, &'static str> {
             }
             let mut ids = std::collections::HashSet::new();
             for squad in &g.squads {
+                ids.clear();
                 if squad.is_empty()
                     || squad
                         .iter()
@@ -69,7 +73,9 @@ fn parse_backup(json: &str) -> Result<Db, &'static str> {
                 if !bat.contains(&a)
                     || !bat.contains(&b)
                     || !bowl.contains(&c)
-                    || (a == b && bat.len() > 1)
+                    || (a == b
+                        && bat.len() > 1
+                        && !inn.events.iter().any(|e| matches!(e, Event::Join(_))))
                 {
                     return Err(BAD);
                 }
@@ -79,10 +85,24 @@ fn parse_backup(json: &str) -> Result<Db, &'static str> {
                     g.score(0, &d.players).total + 1
                 };
                 let mut score = Score {
+                    waiting: inn
+                        .events
+                        .iter()
+                        .filter_map(|e| {
+                            if let Event::Join(i) = e {
+                                Some(*i)
+                            } else {
+                                None
+                            }
+                        })
+                        .collect(),
                     pair: [a, b],
                     bowler: c,
                     ..Default::default()
                 };
+                for i in [a, b] {
+                    score.stats.entry(i).or_default().bat = true;
+                }
                 for e in &inn.events {
                     if score.done {
                         return Err(BAD);
@@ -119,6 +139,8 @@ fn parse_backup(json: &str) -> Result<Db, &'static str> {
                         Event::Retire(i, _) => ready && score.pair.contains(i),
                         Event::Batter(i) => score.vacant() && bat.contains(i) && score.eligible(*i),
                         Event::Bowler(i) => score.need_bowler && bowl.contains(i),
+                        Event::Change(i) => g.change_ok(&score, side, *i),
+                        Event::Join(i) => bat.contains(i),
                         Event::Swap => ready,
                         Event::End => true,
                     };
@@ -127,7 +149,7 @@ fn parse_backup(json: &str) -> Result<Db, &'static str> {
                     }
                     score.apply(e, g, side, target, &d.players);
                 }
-                if (side + 1 < g.innings.len() || n < game.rounds.len()) && !score.done {
+                if n < game.rounds.len() && side == 1 && !score.done {
                     return Err(BAD);
                 }
             }

@@ -20,7 +20,11 @@ foreach($arch in 'x86_64','aarch64'){
  Copy-Item "target\$target\release\libcrease.so" "out\lib\$abi"
 }
 New-Item -ItemType Directory -Force out/classes | Out-Null
-Invoke-Checked javac -source 8 -target 8 -classpath $jar -d out/classes android/Main.java android/PosterProvider.java
+$endpoint=$env:CREASE_LIVE_URL
+if(!$endpoint -and (Test-Path out/live-url.txt)){$endpoint=(Get-Content out/live-url.txt -Raw).Trim()}
+if($endpoint -and $endpoint -notmatch '^https://[a-zA-Z0-9.-]+$'){throw 'Invalid live origin'}
+"package io.crease.local; final class Endpoint {static final String URL=`"$endpoint`";}"|Set-Content out/Endpoint.java -Encoding ascii
+Invoke-Checked javac -source 8 -target 8 -classpath $jar -d out/classes android/Main.java android/PosterProvider.java out/Endpoint.java
 Invoke-Checked jar cf out/bridge.jar -C out/classes .
 Invoke-Checked d8.bat --lib $jar --min-api 26 --output out out/bridge.jar
 Invoke-Checked aapt2 compile --dir android/res -o out/resources.zip

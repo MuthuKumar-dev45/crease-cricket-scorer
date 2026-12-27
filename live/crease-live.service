@@ -1,0 +1,14 @@
+[Unit]
+Description=Crease live scores
+[Service]
+WorkingDirectory=%h/crease
+ExecStart=%h/crease/target/release/crease_live
+Restart=on-failure
+RestartSec=4
+UMask=0077
+NoNewPrivileges=yes
+MemoryMax=192M
+CPUQuota=25%
+TasksMax=32
+[Install]
+WantedBy=default.target

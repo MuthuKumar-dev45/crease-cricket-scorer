@@ -4,6 +4,51 @@
 
 [Published releases](https://github.com/MuthuKumar-dev45/crease-cricket-scorer/releases) · [Screen gallery](#screen-gallery) · [Build from source](#build-from-source)
 
+## Crease 1.2.0
+
+- Open the scorecard from Home. Compare runs by over, then expand an over for bowlers, runs, wickets and delivery history. The scoring screen keeps the previous over in reach.
+- Change a bowler before the first delivery or midway through an over. Partial overs count toward legal-ball limits. Everyone who bowled in the previous over sits out the next one.
+- Pick a shared player for both sides. Switch bowlers if that player comes in to bat. Add late arrivals to either side for this match or keep them on the team.
+- Enable **Last batter standing** to keep playing after the penultimate wicket. Add or remove player photos locally.
+
+## Live sharing (beta)
+
+Start sharing for one match. Anyone with the viewer link can follow that match in a browser. Keep the link private. Rotate it to cut off old viewers or stop sharing to delete the room. Player photos and unrelated matches stay on the device.
+
+For a scoring handoff, send the six-digit code privately. It expires after ten minutes. Compare the request identifier with the scorer before approving. Only one scorer can write at a time. Take control back in the app for advanced actions. The browser supports basic scoring, extras, bowled and striker run-out, strike swaps, player selection and undo. Keep the app open for live updates. Offline matches work without this service.
+
+| live | split | card |
+|---|---|---|
+| ![live](docs/screens/live.jpg) | ![split](docs/screens/split.jpg) | ![card](docs/screens/card.jpg) |
+
+| shared | late | solo |
+|---|---|---|
+| ![shared](docs/screens/shared.jpg) | ![late](docs/screens/late.jpg) | ![solo](docs/screens/solo.jpg) |
+
+| sharing | viewer | editor |
+|---|---|---|
+| ![sharing](docs/screens/sharing.jpg) | ![viewer](docs/screens/viewer.jpg) | ![editor](docs/screens/editor.jpg) |
+
+| home | light-score | profile |
+|---|---|---|
+| ![home](docs/screens/home.jpg) | ![light-score](docs/screens/light-score.jpg) | ![profile](docs/screens/profile.jpg) |
+
+### Score from another Android phone
+
+1. The owner opens **Live sharing → New scorer code**. Send the app code privately. The shorter six-digit code is for the web viewer.
+2. On the second phone open **Home → Join as scorer**, enter the app code and request access. Both codes share a ten-minute expiry and a single use.
+3. Compare the eight-character confirmation ID with the owner. The owner approves the matching request. The owner can still watch and take scoring back.
+4. Use the regular scoring screens for deliveries, extras, dismissals, retirements, strike swaps, bowler changes, late arrivals, undo, innings transitions, Super Overs, scorecards and match posters. New players are match-only. Access management stays with the owner.
+5. Tap **Return to owner** when finished. Leaving the screen keeps the assignment. Reopen **Join as scorer** to resume. After a connection error, refresh and verify the last ball before retrying.
+
+The guest needs internet for each action. The service applies the same Rust scoring rules with revision checks. The match stays separate from the guest's local records. Joining never requires a Google account or SMS.
+
+<img src="docs/screens/app-editor.jpg" width="290" alt="Android guest scorer with return-to-owner control">
+
+## Optional live service
+
+On Linux run `CARGO_TARGET_DIR=$HOME/crease/target cargo build --locked --release --manifest-path live/Cargo.toml`. See `live/crease-live.service` for a user service example. Keep the SQLite database private and proxy the loopback listener on port 4387 through HTTPS. Set `CREASE_LIVE_URL` to the public HTTPS origin before building Android. Keep credentials out of the app and repository.
+
 ## What's new in 1.1.0
 
 | Call the toss | Automatic free hit | Share a result |
@@ -50,7 +95,7 @@ For example, seven bowlers capped at one over each can cover seven overs. For a 
 
 Crease saves matches in the app's private storage. Install updates with the same signing key to keep data. **Uninstalling or clearing storage deletes local records.** Older matches without a bowler cap load as Unlimited and retain their scoring history.
 
-Google and phone sign-in, automatic cloud sync, live broadcasting, tournaments, DLS and combined extra-plus-run-out deliveries are outside this version. Save a backup before switching devices or uninstalling.
+Google and phone sign-in, automatic cloud sync, tournaments, DLS and combined extra-plus-run-out deliveries are outside this version. Save a backup before switching devices or uninstalling.
 
 ## Screen gallery
 
@@ -183,4 +228,4 @@ To install on one connected test device with USB debugging enabled, run
 | [android/Main.java](android/Main.java) | Android Activity and local WebView bridge |
 | [assets/index.html](assets/index.html) | Glass styling, embedded graphics and touch gestures |
 
-No server, Gradle project or JavaScript package installation is needed.
+For offline scoring, no server, Gradle project or JavaScript package installation is needed.

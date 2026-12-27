@@ -1,0 +1,31 @@
+<!doctype html><meta name="viewport" content="width=device-width,initial-scale=1"><meta charset=utf-8><title>Crease Live</title>
+<style>body{margin:auto;max-width:510px;font:16px system-ui;background:linear-gradient(155deg,#183b60,#231f46 60%,#074253) fixed;color:white;padding:20px}section,button,input{border:1px solid #ffffff40;border-radius:17px;background:#ffffff12;padding:14px;color:white;font:inherit;margin:5px 0}section{text-align:center}b,h3{color:#8bffe2}button{background:#83f8db;color:#072b37;font-weight:bold;margin:4px;min-width:52px}input{width:110px}h1{font-size:52px;margin:0}p{overflow-wrap:anywhere}small{color:#dde4ff}#feed p{border-bottom:1px solid #fff2;padding-bottom:10px}</style>
+<h3>◉ Crease Live</h3><small id=statusline>Connecting…</small><section><h2 id=title></h2><h1 id=score></h1><b id=overs></b><p id=bat></p><p id=bowl></p><b id=result></b></section><div id=controls></div><p id=notice></p>
+<details id=apply><summary>Request scoring access</summary><input id=code inputmode=numeric maxlength=6 placeholder="6-digit code"><button id=ask>Request</button></details><div id=feed></div>
+<script>
+const [id,view]=location.hash.slice(1).split('.'),el=s=>document.getElementById(s)
+let ticket=sessionStorage.getItem(id)||'',busy=false,rev=0
+async function call(op,key,extra={}){
+ const r=await fetch('/api',{method:'POST',headers:{'Content-Type':'application/json'},body:JSON.stringify({op,id,key,...extra})})
+ const v=await r.json();if(v.error)throw Error(v.error);return v
+}
+async function update(cmd){
+ if(busy)return;busy=true
+ try{
+ if(cmd){if(['finish','undo'].includes(cmd)&&!confirm('Confirm '+cmd+'?'))return;await call('score',ticket,{rev,cmd})}
+ let v
+ if(ticket){try{v=await call('watch',ticket)}catch{}}
+ if(!v)v=await call('watch',view)
+ const b=v.board;rev=v.rev
+ el('statusline').textContent=(v.editor?'Scorer':'View only')+' · Checked '+new Date().toLocaleTimeString()
+ el('title').textContent=b.title;el('score').textContent=b.score;el('overs').textContent=b.overs
+ el('result').textContent=b.state;el('bat').textContent=b.bat.join('  •  ');el('bowl').textContent='Bowling · '+b.bowler+(b.free?' · FREE HIT':'')
+ el('controls').replaceChildren();el('feed').replaceChildren();el('apply').hidden=v.editor
+ if(v.editor)el('notice').textContent=''
+ for(let [label,action] of b.actions){let btn=document.createElement('button');btn.textContent=label;btn.onclick=()=>update(action);el('controls').append(btn)}
+ for(let s of b.log){let p=document.createElement('p');p.textContent=s;el('feed').append(p)}
+ }catch(e){el('statusline').textContent='Not synced · '+e.message;el('controls').replaceChildren()}finally{busy=false}
+}
+el('ask').onclick=async()=>{try{ticket=(await call('request',view,{code:el('code').value})).ticket;sessionStorage.setItem(id,ticket);el('notice').textContent='Ask owner to confirm '+ticket.slice(0,8)}catch(e){el('notice').textContent=e.message}}
+update();setInterval(()=>{if(!document.hidden)update()},5000)
+</script>
