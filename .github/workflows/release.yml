@@ -2,25 +2,46 @@ name: Android release
 on:
   pull_request:
     branches: [main]
-    types: [opened, synchronize, reopened, closed]
+    types: [opened, synchronize, reopened]
+  push:
+    branches: [main]
 
 permissions:
   contents: read
+  pull-requests: read
 
 jobs:
   build:
-    if: github.event.action != 'closed' || (github.event.pull_request.merged && github.event.pull_request.head.ref != 'codex/auto-release')
     runs-on: windows-2025
     timeout-minutes: 40
     outputs:
+      pr: ${{ steps.source.outputs.pr }}
       version: ${{ steps.version.outputs.version }}
       artifact: ${{ steps.apk.outputs.artifact-id }}
       code: ${{ steps.version.outputs.code }}
     steps:
-      - uses: actions/checkout@v4
+      - uses: actions/checkout@v6
         with:
           fetch-depth: 0
           persist-credentials: false
+      - id: source
+        if: github.event_name == 'push'
+        shell: pwsh
+        env:
+          GH_TOKEN: ${{ github.token }}
+        run: |
+          $matchesForCommit = gh api "repos/$env:GITHUB_REPOSITORY/commits/$env:GITHUB_SHA/pulls" | ConvertFrom-Json
+          if ($LASTEXITCODE) { throw 'Cannot look up merged pull request' }
+          $pr = @($matchesForCommit | Where-Object {
+            $_.merged_at -and $_.base.ref -eq 'main' -and $_.merge_commit_sha -eq $env:GITHUB_SHA
+          })
+          if ($pr.Count -eq 1) {
+            "pr=$($pr[0].number)" >> $env:GITHUB_OUTPUT
+          } elseif ($pr.Count -gt 1) {
+            throw 'Multiple merged pull requests match the release commit'
+          } else {
+            Write-Host 'No merged PR for this push. Build only.'
+          }
       - id: version
         shell: pwsh
         run: ./ci/version.ps1
@@ -40,8 +61,8 @@ jobs:
           if ($LASTEXITCODE) { throw 'Tests failed' }
           ./build.ps1 -Unsigned
       - id: apk
-        uses: actions/upload-artifact@v4
-        if: github.event.pull_request.merged
+        uses: actions/upload-artifact@v6
+        if: steps.source.outputs.pr != ''
         with:
           name: unsigned-${{ github.run_attempt }}
           path: out/aligned.apk
@@ -50,17 +71,19 @@ jobs:
 
   publish:
     needs: build
-    if: github.event.pull_request.merged && github.ref == 'refs/heads/main'
+    if: github.event_name == 'push' && needs.build.outputs.pr != '' && github.ref == 'refs/heads/main'
     environment: android-release
     runs-on: ubuntu-24.04
     timeout-minutes: 15
     permissions:
       contents: write
+      pull-requests: read
     env:
+      PR_NUMBER: ${{ needs.build.outputs.pr }}
       VERSION: ${{ needs.build.outputs.version }}
       CODE: ${{ needs.build.outputs.code }}
     steps:
-      - uses: actions/download-artifact@v4
+      - uses: actions/download-artifact@v7
         with:
           artifact-ids: ${{ needs.build.outputs.artifact }}
           merge-multiple: true
@@ -90,12 +113,13 @@ jobs:
           set -euo pipefail
           tag="v$VERSION"
           apk="Crease-$VERSION.apk"
+          gh api "repos/$GH_REPO/pulls/$PR_NUMBER" > pr.json
           python3 - <<'PY'
           import json, os, pathlib
           env = os.environ
-          pr = json.loads(pathlib.Path(env['GITHUB_EVENT_PATH']).read_text())['pull_request']
+          pr = json.loads(pathlib.Path('pr.json').read_text())
           repo, version, sha = env['GH_REPO'], env['VERSION'], env['GITHUB_SHA']
-          assert pr['merged'] and pr['merge_commit_sha'] == sha
+          assert pr['merged'] and pr['base']['ref'] == 'main' and pr['merge_commit_sha'] == sha
           url = f'https://github.com/{repo}/releases/download/v{version}/Crease-{version}.apk'
           notes = (pr['body'] or '').replace(f'raw.githubusercontent.com/{repo}/develop/', f'raw.githubusercontent.com/{repo}/{sha}/')
           text = f"[Download Crease {version} for Android]({url}) · Build {env['CODE']}\n\nInstall over your existing app to keep matches. Export a backup before updating.\n\n## {pr['title']} (#{pr['number']})\n\n{notes}"
@@ -108,4 +132,3 @@ jobs:
           fi
           gh release upload "$tag" "$apk" "$apk.sha256" --clobber
           gh release edit "$tag" --draft=false --notes-file notes.md
-
