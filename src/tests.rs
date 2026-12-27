@@ -471,3 +471,99 @@ fn stand_survives_strike_changes() {
     assert_eq!(s.stands[1].runs, [0, 0]);
     assert_eq!(s.stands[1].total, 2);
 }
+#[test]
+fn split_and_history() {
+    let mut a = sample();
+    run(&mut a, "switch 5");
+    for _ in 0..3 {
+        run(&mut a, "run 1")
+    }
+    run(&mut a, "nb");
+    run(&mut a, "extra|0|0");
+    run(&mut a, "switch 4");
+    assert!(score(&a).free_hit);
+    for _ in 0..3 {
+        run(&mut a, "run 0")
+    }
+    let t = score(&a);
+    assert_eq!(t.overs[0].bowlers, [5, 4]);
+    assert_eq!(t.overs[0].runs, 4);
+    for i in [4, 5] {
+        assert!(a.action(&[format!("bowlin {i}")]).is_err())
+    }
+    run(&mut a, "bowlin 6");
+    assert!(a.page().contains("Over 1"));
+    assert_eq!(t.stats[&5].del, 3);
+    assert_eq!(t.stats[&4].del, 3);
+    assert!(parse_backup(&serde_json::to_string(&a.d).unwrap()).is_ok())
+}
+#[test]
+fn shared_bowler_bats() {
+    let mut a = sample();
+    a.d.games[0].squads[0].push(4);
+    for c in ["run 1", "run 0", "run 0", "kind 0", "out", "batterin 4"] {
+        run(&mut a, c)
+    }
+    assert_eq!(a.page, "changebowler");
+    assert_eq!(score(&a).balls, 4);
+    run(&mut a, "switch 5");
+    run(&mut a, "run 4");
+    run(&mut a, "run 0");
+    assert_eq!(score(&a).stats[&4].runs, 4);
+    assert_eq!(score(&a).stats[&4].wk, 1);
+    assert!(parse_backup(&serde_json::to_string(&a.d).unwrap()).is_ok())
+}
+#[test]
+fn last_player_and_late_partner() {
+    let mut a = sample();
+    a.d.games[0].last_man = true;
+    for c in [
+        "kind 0",
+        "out",
+        "batterin 2",
+        "kind 0",
+        "out",
+        "batterin 3",
+        "kind 0",
+        "out",
+        "run 1",
+    ] {
+        run(&mut a, c)
+    }
+    assert_eq!(score(&a).pair, [1, 1]);
+    run(&mut a, &format!("join|0|{NONE}|Late|0"));
+    assert_eq!(score(&a).pair, [1, 7]);
+    run(&mut a, "run 2");
+    assert!(parse_backup(&serde_json::to_string(&a.d).unwrap()).is_ok());
+    run(&mut a, "undo");
+    run(&mut a, "undo");
+    assert_eq!(score(&a).pair, [1, 1]);
+    run(&mut a, "kind 0");
+    run(&mut a, "out");
+    assert_eq!(a.page, "break")
+}
+#[test]
+fn two_squads_one_player_and_private_photo() {
+    let mut a = sample();
+    for c in [
+        "tab 1",
+        "club 1",
+        "add",
+        "assign 0",
+        "also|1",
+        "person 0",
+        "photoData|YWJj",
+        "tab 0",
+        "quick 0",
+    ] {
+        run(&mut a, c)
+    }
+    assert_eq!(a.page, "card");
+    assert!(a.d.squad(0).contains(&0) && a.d.squad(1).contains(&0));
+    assert!(!a.snapshot(0).contains("YWJj"));
+    assert!(parse_backup(&a.snapshot(0)).is_ok());
+    run(&mut a, "new");
+    run(&mut a, "setup|0|1|3|1|1|0|3|1|1");
+    assert!(a.draft.last_man);
+    assert!(!a.draft.squads[1].contains(&0));
+}

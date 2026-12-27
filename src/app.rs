@@ -7,6 +7,10 @@ const NONE: Id = usize::MAX;
 struct Player {
     name: String,
     team: Option<Id>,
+    #[serde(default)]
+    others: Vec<Id>,
+    #[serde(default)]
+    photo: String,
 }
 #[derive(Clone, Serialize, Deserialize, Default)]
 struct Db {
@@ -20,6 +24,8 @@ struct Db {
 }
 #[derive(Clone, Serialize, Deserialize, Default)]
 struct Game {
+    #[serde(default)]
+    last_man: bool,
     #[serde(default)]
     rounds: Vec<Game>,
     #[serde(default)]
@@ -43,6 +49,8 @@ struct Innings {
 }
 #[derive(Clone, Serialize, Deserialize)]
 enum Event {
+    Change(Id),
+    Join(Id),
     Swap,
     Bowler(Id),
     Batter(Id),
@@ -71,6 +79,8 @@ struct Stat {
 }
 #[derive(Default)]
 struct Score {
+    overs: Vec<Over>,
+    waiting: Vec<Id>,
     free_hit: bool,
     stands: Vec<Stand>,
     total: N,
@@ -101,7 +111,8 @@ impl Score {
         self.pair.contains(&NONE)
     }
     fn eligible(&self, i: Id) -> bool {
-        !self.pair.contains(&i)
+        !self.waiting.contains(&i)
+            && !self.pair.contains(&i)
             && self
                 .stats
                 .get(&i)
@@ -123,6 +134,21 @@ impl Score {
     fn apply(&mut self, e: &Event, g: &Game, side: usize, target: N, p: &[Player]) {
         let name = |i: Id| p.get(i).map(|x| x.name.as_str()).unwrap_or("–");
         match e {
+            Event::Join(i) => {
+                self.waiting.retain(|v| v != i);
+                if self.pair[0] == self.pair[1] && g.squads[side].contains(i) {
+                    self.pair[1] = *i;
+                    self.stats.entry(*i).or_default().bat = true;
+                    self.stands.push(Stand {
+                        pair: self.pair,
+                        ..Default::default()
+                    })
+                }
+            }
+            Event::Change(i) => {
+                self.bowler = *i;
+                self.log.push(format!("Bowler changed to {}", name(*i)))
+            }
             Event::Swap => {
                 self.pair.swap(0, 1);
                 self.log.push("Ends swapped".into())
@@ -159,6 +185,9 @@ impl Score {
                 helper,
             } => {
                 let k = kind.as_str();
+                if self.over.is_empty() {
+                    self.overs.push(Over::default())
+                }
                 let striker = self.pair[0];
                 let bowler = self.bowler;
                 let legal = !matches!(k, "Wd" | "Nb" | "NbB" | "NbLb");
@@ -223,7 +252,14 @@ impl Score {
                     t.wk += 1
                 }
                 if legal && self.balls % 6 == 0 {
-                    t.maid += (self.over_cost == 0) as N;
+                    t.maid += (self.over_cost == 0
+                        && self
+                            .overs
+                            .last()
+                            .unwrap()
+                            .bowlers
+                            .iter()
+                            .all(|i| *i == bowler)) as N;
                     self.over_cost = 0;
                     self.need_bowler = true
                 }
@@ -260,16 +296,38 @@ impl Score {
                 if free {
                     detail = format!("Free hit · {detail}")
                 }
+                let last = self.overs.last_mut().unwrap();
+                if !last.bowlers.contains(&bowler) {
+                    last.bowlers.push(bowler)
+                }
+                last.runs += penalty + r;
+                last.wickets += wicket as N;
+                last.end = format!("{}/{}", self.total, self.wickets);
                 self.over.push(label);
                 self.log.push(format!(
                     "{} · {} to {} · {}  ({}/{})",
-                    ov(self.balls),
+                    format!(
+                        "{}.{}",
+                        (self.balls - legal as N) / 6,
+                        (self.balls - legal as N) % 6 + 1
+                    ),
                     name(bowler),
                     name(striker),
                     detail,
                     self.total,
                     self.wickets
-                ))
+                ));
+                last.lines.push(self.log.last().unwrap().clone())
+            }
+        }
+        if g.last_man
+            && !g.super_over
+            && self.vacant()
+            && !g.squads[side].iter().any(|&i| self.eligible(i))
+        {
+            let single = self.pair[0].min(self.pair[1]);
+            if single != NONE && self.stats.get(&single).is_some_and(|x| x.out.is_empty()) {
+                self.pair = [single, single]
             }
         }
         self.done |= (g.super_over && self.wickets >= 2)
@@ -293,7 +351,10 @@ impl Game {
         if !s.need_bowler || s.done || !field.contains(&id) {
             return Some("Not available");
         }
-        if id == s.bowler {
+        if s.pair.contains(&id) {
+            return Some("Currently batting");
+        }
+        if s.overs.last().is_some_and(|o| o.bowlers.contains(&id)) {
             return Some("Bowled the last over");
         }
         if self.max_overs == 0 {
@@ -305,6 +366,9 @@ impl Game {
         };
         if left(id) == 0 {
             return Some("Over limit reached");
+        }
+        if s.stats.values().any(|t| t.del % 6 != 0) {
+            return None;
         }
         let remaining = self.overs.saturating_sub(s.balls / 6 + 1);
         let capacity: N = field
@@ -328,6 +392,17 @@ impl Game {
         let inn = &self.innings[side];
         let [a, b, c] = inn.open;
         let mut s = Score {
+            waiting: inn
+                .events
+                .iter()
+                .filter_map(|e| {
+                    if let Event::Join(i) = e {
+                        Some(*i)
+                    } else {
+                        None
+                    }
+                })
+                .collect(),
             pair: [a, b],
             bowler: c,
             ..Default::default()
@@ -365,7 +440,9 @@ impl Game {
                     self.squads[1]
                         .len()
                         .min(if self.super_over { 3 } else { usize::MAX })
-                        .saturating_sub(1 + b.wickets as usize)
+                        .saturating_sub(
+                            usize::from(!self.last_man || self.super_over) + b.wickets as usize
+                        )
                         .max(1) as N,
                     "wicket"
                 )
@@ -403,15 +480,15 @@ fn combined(a: &Score, b: &Score) -> BTreeMap<Id, Stat> {
     for (&i, s) in &b.stats {
         let t = m.entry(i).or_default();
         if s.bat {
-            t.runs = s.runs;
-            t.balls = s.balls;
+            t.runs += s.runs;
+            t.balls += s.balls;
             t.bat = true;
             t.out = s.out.clone()
         }
         if s.bowled {
-            t.con = s.con;
-            t.del = s.del;
-            t.wk = s.wk;
+            t.con += s.con;
+            t.del += s.del;
+            t.wk += s.wk;
             t.bowled = true
         }
     }
@@ -538,7 +615,7 @@ impl Db {
         self.players
             .iter()
             .enumerate()
-            .filter_map(|(j, p)| (p.team == Some(i)).then_some(j))
+            .filter_map(|(j, p)| (p.team == Some(i) || p.others.contains(&i)).then_some(j))
             .collect()
     }
     fn pick(&self, label: &str, list: &[Id], v: Id) -> String {
@@ -588,8 +665,13 @@ impl Db {
                 if !g.squads[side].contains(&i) {
                     continue;
                 }
-                played += 1;
+                if side == 0 || !g.squads[0].contains(&i) {
+                    played += 1
+                }
                 *teams.entry(g.teams[side]).or_insert(0) += 1;
+                if side == 1 && g.squads[0].contains(&i) {
+                    continue;
+                }
                 for j in 0..g.innings.len() {
                     let s = g.score(j, &self.players);
                     if let Some(t) = s.stats.get(&i) {
@@ -617,8 +699,36 @@ impl Db {
                 }
             }
         }
-        let mut out=head("Player profile")+&hero(format!("<h1>{}</h1><p>Current team · {}</p><div class=rule></div><h3>{} · {} · {}</h3><p>Best Bowler × {awards}</p>",self.name(i),self.team(self.players[i].team.unwrap_or(NONE)),units(played,"match"),units(all.runs,"run"),units(all.wk,"wicket")))
+        let mut out=head("Player profile")+&self.photo(i)+&hero(format!("<h1>{}</h1><p>Current team · {}</p><div class=rule></div><h3>{} · {} · {}</h3><p>Best Bowler × {awards}</p>",self.name(i),self.memberships(i),units(played,"match"),units(all.runs,"run"),units(all.wk,"wicket")))
 +&card(format!("<div class=label>Batting</div>{}<p>{} fours · {} sixes</p><div class=rule></div><div class=label>Bowling</div>{}",table("High Avg SR Balls",vec![cells![runs.iter().max().copied().unwrap_or(0),rate(all.runs,outs),rate(all.runs*100,all.balls),all.balls]]),all.four,all.six,table("Overs Runs Wickets Econ",vec![cells![ov(all.del),all.con,all.wk,rate(6*all.con,all.del)]])));
+        for g in self
+            .games
+            .iter()
+            .rev()
+            .filter(|g| g.squads.iter().all(|side| side.contains(&i)))
+            .take(1)
+        {
+            let mut rows = h("Latest shared match");
+            for team in 0..2 {
+                let bat = g.innings.get(team).map(|_| {
+                    g.score(team, &self.players)
+                        .stats
+                        .get(&i)
+                        .map_or(0, |x| x.runs)
+                });
+                let wk = g.innings.get(1 - team).map(|_| {
+                    g.score(1 - team, &self.players)
+                        .stats
+                        .get(&i)
+                        .map_or(0, |x| x.wk)
+                });
+                rows += &row(
+                    &self.team(g.teams[team]),
+                    &format!("{} runs · {} wk", bat.unwrap_or(0), wk.unwrap_or(0)),
+                )
+            }
+            out += &card(rows)
+        }
         let mut chart = row(
             "<b>Recent runs</b>",
             &tap(if self.hide_chart { "Show" } else { "Hide" }, "chart"),
@@ -655,7 +765,7 @@ impl App {
 out=row("@logo","<span class=pill>● Offline</span>")+"<br><small>Welcome back, Guest</small><h1>Match day</h1><br>";
 if let Some((i,g))=d.games.iter().enumerate().rev().find(|(_,g)|g.result(d)=="In progress"){
 let g=g.active();let j=g.innings.len()-1;let s=g.score(j,&d.players);
-out+=&hero(format!("<span class=pill>● In progress</span><p>{} vs {}</p><div class=big>{}/{}</div><p>{} / {} ov · {} ★ &nbsp; {}</p>{}",d.team(g.teams[j]),d.team(g.teams[1-j]),s.total,s.wickets,ov(s.balls),g.overs,d.name(s.pair[0]),if g.squads[j].len()>1{d.name(s.pair[1])}else{String::new()},mainb("Resume scoring →",&format!("open {i}"))))}
+out+=&hero(format!("<span class=pill>● In progress</span><p>{} vs {}</p><div class=big>{}/{}</div><p>{} / {} ov · {} ★ &nbsp; {}</p>{}",d.team(g.teams[j]),d.team(g.teams[1-j]),s.total,s.wickets,ov(s.balls),g.overs,d.name(s.pair[0]),if g.squads[j].len()>1{d.name(s.pair[1])}else{String::new()},grid(mainb("Resume",&format!("open {i}"))+&b("Scorecard",&format!("quick {i}")),2)))}
 else{out+=&hero("<h2>Ready for the first ball?</h2><p>Pick any two squads. Set your own overs and extras.</p><br>".to_owned()+&mainb("Start a match →","new"))}
 out+=&grid(b("@i5 New match","new")+&b("@i1 Create team","create"),2);out+=&row("<h3>My squads</h3>",&tap("All teams","tab 1"));
 out+=&card(if d.teams.is_empty(){"<p>Create two teams and add at least one player to each.</p>".into()}else{(0..d.teams.len().min(2)).map(|i|d.team_line(i)).collect()});
@@ -666,22 +776,22 @@ if !d.games.is_empty(){out+=&row("<h3>Recent matches</h3>",&tap("History","tab 3
 for i in d.squad(club){out+=&card(row(&tap(&d.name(i),&format!("person {i}")),&(btn("@i8",&format!("move {i}"),"ico")+" "+&btn("@i13",&format!("remove {i}"),"ico"))))}
 out+="<p>⇄ Transfer &nbsp; × Remove from team</p>";out+=&b("Create another team","create")},
 "add"=>{out=head("Add player")+&card(h(&d.team(club))+&input("New player name","")+"<br>"+&mainb("Add to squad","saveplayer"))+&h("Or choose an existing player");
-for (i,p) in d.players.iter().enumerate().filter(|(_,p)|p.team!=Some(club)){out+=&card(line(&d.name(i),&d.team(p.team.unwrap_or(NONE)),&format!("assign {i}")))}},
-"transfer"|"assign"|"remove"=>{let removing=self.page=="remove";out=head(if removing{"Remove from squad"}else{"Transfer player"})+&card(h(&d.name(id))+&format!("<p>Current team · {}</p>",d.team(d.players[id].team.unwrap_or(NONE)))+&if removing{String::new()}else{d.groups("New team",d.players[id].team.unwrap_or(NONE),club)}+"<p>Past matches and career stats are preserved.</p>")+&mainb(if removing{"Remove from team"}else{"Confirm transfer"},"change")},
+for (i,p) in d.players.iter().enumerate().filter(|(_,p)|p.team!=Some(club)&&!p.others.contains(&club)){out+=&card(line(&d.name(i),&d.team(p.team.unwrap_or(NONE)),&format!("assign {i}")))}},
+"transfer"|"assign"|"remove"=>{let removing=self.page=="remove";out=head(if removing{"Remove from squad"}else{"Transfer player"})+&card(h(&d.name(id))+&format!("<p>Current team · {}</p>",d.team(d.players[id].team.unwrap_or(NONE)))+&if removing{String::new()}else{d.groups("New team",d.players[id].team.unwrap_or(NONE),club)}+"<p>Past matches and career stats are preserved.</p>")+&if !removing{b("Also play for this team","also")+ "<br>"}else{String::new()}+&mainb(if removing{"Remove from team"}else{"Confirm transfer"},"change")},
 "players"=>{out="<h1>Players</h1><p>All squads · Career profiles</p>".into();if d.players.is_empty(){out+=&b("Add players in Teams","tab 1")}else{out+="<input placeholder='Search players' oninput='document.querySelectorAll(\".glass\").forEach(x=>x.hidden=!x.textContent.toLowerCase().includes(this.value.toLowerCase()))'><br>"}
-for (i,p) in d.players.iter().enumerate(){out+=&card(line(&d.name(i),&format!("Current team · {}",d.team(p.team.unwrap_or(NONE))),&format!("person {i}")))}},
+for (i,_p) in d.players.iter().enumerate(){out+=&card(line(&d.name(i),&format!("Current team · {}",d.memberships(i)),&format!("person {i}")))}},
 "profile"=>out=d.profile(id),
 "edit"=>out=head("Edit player")+&card(input("Player name",&d.name(id)))+&mainb("Save name","rename"),
-"matches"=>{out=row("<h1>Matches</h1>",&btn("@i5","new","ico"))+"<br>";for i in (0..d.games.len()).rev(){out+=&card(d.summary(i))}out+=&mainb("+ New match","new")},
+"matches"=>{out=row("<h1>Matches</h1>",&btn("@i5","new","ico"))+"<br>";for i in (0..d.games.len()).rev(){out+=&card(d.summary(i)+&tap("Open scorecard",&format!("quick {i}")))}out+=&mainb("+ New match","new")},
 "restore"=>out=self.restore_preview(),
 "backup"=>out=head("Backup & restore")+&card(format!("<h2>On this device</h2><p>{} · {} · {}</p>",units(d.teams.len() as N,"team"),units(d.players.len() as N,"player"),units(d.games.len() as N,"match"))+&mainb("Save backup","export")+"<p>Keep this JSON file private. It includes player names, teams, matches and preferences.</p>")+&card(h("Restore from a file")+"<p>Choose a Crease backup. Review the contents before replacing your records.</p>"+&b("Choose backup","import")),
-"more"=>out="<h1>More</h1><br>".to_owned()+&card(row("<b>Appearance</b>",if d.light{"Light"}else{"Dark"})+&grid(btn("☀ Light","light",if d.light{"btn active"}else{"btn"})+&btn("☾ Dark","dark",if d.light{"btn"}else{"btn active"}),2))+&if self.real.is_none(){b("Backup & restore","backup")+"<br>"}else{String::new()}+&b("Practice · One-over match","practice")+"<br>"+&card("<h2>Guest · Offline</h2><p>Stored on this device. Uninstalling clears local data.</p>".to_owned()+&tap("Welcome screen","welcome"))+&card(row("Player charts",&tap(if d.hide_chart{"Off"}else{"On"},"chart")))+&card("<h3>Match awards</h3><p>Best Bowler · Most wickets, then lowest economy, then more legal deliveries. Run outs are excluded.</p><p>Player of the Match · One point per run and 20 per bowling wicket.</p><p>Exact ties go to the earlier player profile.</p>".into())+"<p class=center>Crease · 1.1.0</p>",
-"new"=>{let g=&self.draft;out=head("New match")+&card(d.groups("Team A",NONE,g.teams[0])+&d.groups("Team B",NONE,g.teams[1])+&format!("<label>Overs per innings</label><input id=overs type=number min=1 value={}>",g.overs)+&grid([2,5,10,20].iter().map(|n|format!("<button class=btn onclick='document.getElementById(\"overs\").value={n}'>{n}</button>")).collect(),4))+&card(h("Gully rules")+&choices("Wide penalty",&["0 runs","1 run"],g.wide as Id)+&choices("No-ball penalty",&["0 runs","1 run"],g.nb as Id)+&limit_picker(g.max_overs)+"<p>Six legal balls. Rebowl wides and no-balls. No consecutive overs.</p>")+&mainb("Next · Toss →","setup")+&spacer()+&b("Manage teams","tab 1")},
+"more"=>out="<h1>More</h1><br>".to_owned()+&card(row("<b>Appearance</b>",if d.light{"Light"}else{"Dark"})+&grid(btn("☀ Light","light",if d.light{"btn active"}else{"btn"})+&btn("☾ Dark","dark",if d.light{"btn"}else{"btn active"}),2))+&if self.real.is_none(){b("Backup & restore","backup")+"<br>"}else{String::new()}+&b("Practice · One-over match","practice")+"<br>"+&card("<h2>Guest · Offline</h2><p>Stored on this device. Uninstalling clears local data.</p>".to_owned()+&tap("Welcome screen","welcome"))+&card(row("Player charts",&tap(if d.hide_chart{"Off"}else{"On"},"chart")))+&card("<h3>Match awards</h3><p>Best Bowler · Most wickets, then lowest economy, then more legal deliveries. Run outs are excluded.</p><p>Player of the Match · One point per run and 20 per bowling wicket.</p><p>Exact ties go to the earlier player profile.</p>".into())+"<p class=center>Crease · 1.2.0</p>",
+"new"=>{let g=&self.draft;out=head("New match")+&card(d.groups("Team A",NONE,g.teams[0])+&d.groups("Team B",NONE,g.teams[1])+&format!("<label>Overs per innings</label><input id=overs type=number min=1 value={}>",g.overs)+&grid([2,5,10,20].iter().map(|n|format!("<button class=btn onclick='document.getElementById(\"overs\").value={n}'>{n}</button>")).collect(),4))+&card(h("Gully rules")+&choices("Wide penalty",&["0 runs","1 run"],g.wide as Id)+&choices("No-ball penalty",&["0 runs","1 run"],g.nb as Id)+&limit_picker(g.max_overs)+&choices("Last batter standing",&["Off","Play alone"],g.last_man as Id)+&choices("Shared players",&["Play for both","Team A only","Team B only"],0)+"<p>Six legal balls. Rebowl wides and no-balls. No consecutive overs.</p>")+&mainb("Next · Toss →","setup")+&spacer()+&b("Manage teams","tab 1")},
 "toss"|"landed"=>out=self.coin_view(),
 "manual"=>out=head("Record a toss")+&card(sel("Who won the toss?",self.draft.teams.iter().map(|&i|(i,d.team(i))),self.draft.teams[0])+&choices("Decision",&["Bat first","Bowl first"],0))+&mainb("Choose openers →","order"),
 "opening"|"super"|"break"=>{let j=(self.page=="break")as Id;let g=if j==0{&self.draft}else{d.games[self.game].active()};let a=&g.squads[j];let z=&g.squads[1-j];out=head(if j==0{"Opening players"}else{"Innings break"});
-if g.super_over {out+=&card("<span class=label>Super Over</span><p>Six legal balls or two wickets. The previous chasing team bats first.</p>".into())}
-if j==1{let s=g.score(0,&d.players);out+=&hero(format!("<h3>{} · {}/{} ({})</h3><p>{} need</p><h1 class=mint>{} from {} balls</h1>",d.team(g.teams[0]),s.total,s.wickets,ov(s.balls),d.team(g.teams[1]),s.total+1,g.overs*6))}
+if a.iter().any(|i|z.contains(i)){out+=&card(format!("<b>Both teams</b><p>{}</p>",a.iter().filter(|i|z.contains(i)).map(|&i|d.name(i)).collect::<Vec<_>>().join(", ")))}if g.super_over {out+=&card("<span class=label>Super Over</span><p>Six legal balls or two wickets. The previous chasing team bats first.</p>".into())}
+if j==1{out+=&row(&tap("Scorecard","card"),&tap("Live sharing","sharing"));let s=g.score(0,&d.players);out+=&hero(format!("<h3>{} · {}/{} ({})</h3><p>{} need</p><h1 class=mint>{} from {} balls</h1>",d.team(g.teams[0]),s.total,s.wickets,ov(s.balls),d.team(g.teams[1]),s.total+1,g.overs*6))}
 out+=&card(h(&format!("{} · Batting{}",d.team(g.teams[j]),if j==1{" in chase"}else{""}))+&d.pick("Striker ★",a,a[0])+&if a.len()>1{d.pick("Non-striker",a,a[1])}else{"<p>Solo batting · One wicket ends the innings</p>".to_owned()});out+=&card(h(&format!("{} · Bowling",d.team(g.teams[1-j])))+&d.pick("First bowler",z,z[0]));out+=&mainb(if j==0{"Start scoring →"}else{"Start chase →"},"start");if j==1{out+=&tap("Undo last action","undo")}else if self.real.is_some() && !g.super_over{out+=&tap("Practice match settings","new")}},
 _=>out=self.live()
 }
@@ -705,7 +815,7 @@ _=>out=self.live()
         if p == "result" {
             let a = g.score(0, &d.players);
             let m = root.awards(d);
-            out=head("Match result")+&hero(format!("<div class=center><h1 class=mint>@i14</h1><p>Match complete</p><h2>{}</h2></div><div class=rule></div>{}<br>{}",esc(&root.result(d)),row(&d.team(g.teams[0]),&format!("{}/{} ({})",a.total,a.wickets,ov(a.balls))),row(&d.team(g.teams[1]),&format!("{}/{} ({})",s.total,s.wickets,ov(s.balls)))));
+            out=head("Match result")+&tap("Live sharing","sharing")+&hero(format!("<div class=center><h1 class=mint>@i14</h1><p>Match complete</p><h2>{}</h2></div><div class=rule></div>{}<br>{}",esc(&root.result(d)),row(&d.team(g.teams[0]),&format!("{}/{} ({})",a.total,a.wickets,ov(a.balls))),row(&d.team(g.teams[1]),&format!("{}/{} ({})",s.total,s.wickets,ov(s.balls)))));
             if !root.rounds.is_empty() {
                 out += &card(root.totals(d))
             }
@@ -813,9 +923,12 @@ _=>out=self.live()
                     out += &card(c.description(d))
                 }
             }
+            if p == "card" {
+                out += &t.chart()
+            }
             if p == "history" {
                 for e in t.log.iter().rev() {
-                    out += &card(e.clone())
+                    out += &card(esc(e))
                 }
                 return out;
             }
@@ -870,7 +983,9 @@ _=>out=self.live()
                     .collect(),
             ));
             out += &t.partnerships(d);
-            return out + &b("Ball by ball →", "history");
+            out += &h("Over breakdown");
+            out += &t.over_list(d, false);
+            return out + &b("Ball by ball →", "history") + &tap("Live sharing", "sharing");
         }
         let batting = &g.squads[j];
         let field = &g.squads[1 - j];
@@ -921,7 +1036,7 @@ _=>out=self.live()
         if s.free_hit {
             out += "<div class=free>FREE HIT · Run out only</div>"
         }
-        if batting.len() > 1 && !s.vacant() {
+        if s.pair[0] != s.pair[1] && !s.vacant() {
             let (r, n) = s.stands.last().map_or((0, 0), |x| (x.total, x.balls));
             out += &btn(
                 &row(
@@ -934,7 +1049,7 @@ _=>out=self.live()
         }
         let mut rows = vec![];
         for (idx, &i) in s.pair.iter().enumerate() {
-            if idx == 1 && batting.len() == 1 {
+            if idx == 1 && s.pair[0] == s.pair[1] {
                 continue;
             }
             let t = s.stats.get(&i).cloned().unwrap_or_default();
@@ -957,7 +1072,7 @@ _=>out=self.live()
         }
         out += &card(
             table("Batting R B 4s 6s SR", rows)
-                + &if batting.len() == 1 {
+                + &if s.pair[0] == s.pair[1] {
                     "<small>Solo batting</small>".to_string()
                 } else {
                     row(&tap("@i8 Swap", "swap"), &tap("Retire", "retire"))
@@ -996,6 +1111,10 @@ _=>out=self.live()
                 + &tap("@i6", "history")
                 + "</div>",
         );
+        out += &row(
+            &tap("Change bowler", "changebowler"),
+            &(tap("+ Player", "late") + " &nbsp; " + &tap("Share live", "sharing")),
+        );
         out += "<div class=runs>";
         out += &grid(
             [0, 1, 2, 3, 4, 6]
@@ -1026,11 +1145,13 @@ _=>out=self.live()
             &tap("@i11 Undo", "confirmundo"),
             &tap(&format!("{done} →"), "end"),
         );
+        out += &s.over_list(d, true);
         out += "</div>";
         let runs = |label: &str| sel(label, (0..=12).map(|x| (x, x.to_string())), 0);
         let pair = |label: &str| d.pick(label, &s.pair[..batting.len().min(2)], s.pair[0]);
         let confirm = |a: &str| "<br>".to_string() + &mainb("Confirm", a);
         let modal=match p{
+"late"=>self.late_view(g),"changebowler"=>self.bowl_view(g,&s,j),"sharing"=>self.sharing_view(),
 "wide"=>sheet("Wide",format!("<p>+{} penalty · Bowl again</p>",g.wide)+&wide_picker()+&confirm("extra")),
 "nb"=>sheet("No ball",format!("<p>+{} penalty · Bowl again</p>",g.nb)+&runs("Additional runs")+&choices("Credit to",&["Batter","Byes","Leg byes"],0)+&confirm("extra")),
 "byes"=>sheet("Extras & other runs",runs("Runs")+&choices("Credit to",&["Byes","Leg byes","Batter"],0)+&confirm("extra")),
@@ -1039,12 +1160,12 @@ _=>out=self.live()
 "wicket" if s.free_hit=>sheet("Free hit","<p>Only a run out is available on this delivery.</p>".to_owned()+&b("Run out","kind 3")),
 "wicket"=>sheet("How was the batter out?",grid(["Bowled","Caught","LBW","Run out","Stumped","Hit wicket"].iter().enumerate().map(|(i,x)|b(x,&format!("kind {i}"))).collect(),2)),
 "dismiss"=>{let mut z=String::new();if self.mode=="Run out"{z=pair("Batter out")+&runs("Completed runs")}if matches!(self.mode.as_str(),"Run out"|"Caught"|"Stumped"){z+=&d.pick("Fielder",field,field[0])}else{z+=&h(&d.name(s.pair[0]))}sheet(&self.mode,z+&confirm("out"))},
-"batter"=>sheet("Next batter",batting.iter().filter(|&&i|s.eligible(i)).map(|&i|line(&d.name(i),if s.stats.get(&i).is_some_and(|z|z.bat){"Return from retirement"}else{"Yet to bat"},&format!("batterin {i}"))).collect::<String>()+&tap("Undo","undo")),
+"batter"=>sheet("Next batter",tap("+ Late player","late")+&batting.iter().filter(|&&i|s.eligible(i)).map(|&i|line(&d.name(i),if s.stats.get(&i).is_some_and(|z|z.bat){"Return from retirement"}else{"Yet to bat"},&format!("batterin {i}"))).collect::<String>()+&tap("Undo","undo")),
 "bowler"=>{
     let mut available=String::new();
     let mut blocked=String::new();
     for &i in field {
-        let count=s.stats.get(&i).map_or(0,|v|v.del/6);
+        let count=ov(s.stats.get(&i).map_or(0,|v|v.del));
         if let Some(reason)=g.restriction(&s,j,i) {
             blocked+=&format!("<div class='line unavailable'><div>{}<small>{reason} · {count} ov</small></div></div>",d.name(i));
         }else{
@@ -1052,7 +1173,7 @@ _=>out=self.live()
         }
     }
     if available.is_empty(){available="<p>No eligible bowler. Undo or end this innings.</p>".to_owned()+&b(done,"end")}
-    sheet("Over complete",h("Choose next bowler")+&format!("<p>Per bowler · {}</p>",g.limit_label())+&available+&blocked+&tap("Undo","undo"))
+    sheet("Over complete",tap("+ Late player","late")+&h("Choose next bowler")+&format!("<p>Per bowler · {}</p>",g.limit_label())+&available+&blocked+&tap("Undo","undo"))
 },
 "end"=>sheet(done,"<p>Close this innings now?</p>".to_string()+&confirm("finish")),
 "confirmundo"=>sheet("Undo last action?","<p>Revert the most recent scoring change.</p>".to_string()+&confirm("undo")),
@@ -1093,6 +1214,8 @@ _=>String::new()};
             "batter"
         } else if s.need_bowler {
             "bowler"
+        } else if s.pair.contains(&s.bowler) || g.capped(&s, s.bowler) {
+            "changebowler"
         } else {
             "score"
         })
@@ -1124,6 +1247,9 @@ _=>String::new()};
             }
         };
         let cmd = a[0];
+        if self.special(cmd, arg, args)? {
+            return Ok(());
+        }
         match cmd {
             "light" | "dark" => self.d.light = cmd == "light",
             "backup" | "poster" | "stands" | "manual" => self.show(cmd),
@@ -1200,6 +1326,7 @@ _=>String::new()};
                     self.d.players.push(Player {
                         name: n.to_string(),
                         team: Some(i / 4),
+                        ..Default::default()
                     });
                 }
                 self.draft = Game {
@@ -1273,6 +1400,7 @@ _=>String::new()};
                 self.d.players.push(Player {
                     name: n,
                     team: Some(self.club),
+                    ..Default::default()
                 });
                 self.msg = format!(
                     "Added · {} players. Go back when ready.",
@@ -1289,7 +1417,16 @@ _=>String::new()};
                 } else {
                     Some(num(1)?)
                 };
-                self.d.players[self.id].team = team;
+                let p = &mut self.d.players[self.id];
+                if team.is_none() {
+                    p.others.retain(|i| *i != self.club);
+                    if p.team == Some(self.club) {
+                        p.team = p.others.pop()
+                    }
+                } else {
+                    p.others.clear();
+                    p.team = team
+                }
                 self.root("teams");
                 if let Some(t) = team {
                     self.club = t;
@@ -1323,7 +1460,12 @@ _=>String::new()};
                 if n == 0 || n > 1_000_000_000 {
                     return Err("Enter a positive number of overs up to 1 billion");
                 }
-                let squads = t.map(|i| self.d.squad(i));
+                let mut squads = t.map(|i| self.d.squad(i));
+                if matches!(val(9), "1" | "2") {
+                    let other = usize::from(val(9) == "2");
+                    let keep = squads[other].clone();
+                    squads[1 - other].retain(|p| !keep.contains(p))
+                }
                 if squads.iter().any(Vec::is_empty) {
                     return Err("Add at least one player to each team");
                 }
@@ -1341,6 +1483,7 @@ _=>String::new()};
                     return Err("Too few bowlers. Increase the limit or reduce match overs");
                 }
                 self.draft = Game {
+                    last_man: val(8) == "1",
                     max_overs: limit as N,
                     teams: t,
                     squads,
@@ -1377,6 +1520,9 @@ _=>String::new()};
                 } else {
                     [num(1)?, num(2)?, num(3)?]
                 };
+                if open[..2].contains(&open[2]) {
+                    return Err("Choose a bowler who is not batting");
+                }
                 if !solo && open[0] == open[1] {
                     return Err("Choose two different batters");
                 }
@@ -1468,6 +1614,11 @@ _=>String::new()};
             "undo" => {
                 let root = &mut self.d.games[self.game];
                 let g = root.active_mut();
+                if let Some(Event::Join(i)) = g.innings.last().unwrap().events.last() {
+                    let i = *i;
+                    let side = g.innings.len() - 1;
+                    g.squads[side].retain(|x| *x != i);
+                }
                 if g.innings.last_mut().unwrap().events.pop().is_none() {
                     if g.innings.len() == 2 {
                         g.innings.pop();
@@ -1492,6 +1643,10 @@ _=>String::new()};
         Ok(())
     }
     fn dispatch(&mut self, path: &std::path::Path, args: Vec<String>) -> String {
+        if args[0].starts_with("snapshot ") {
+            let i = args[0][9..].parse::<usize>().unwrap_or(NONE);
+            return self.snapshot(i);
+        }
         let old = self.clone();
         self.msg.clear();
         if let Err(m) = self.action(&args) {
@@ -1526,7 +1681,16 @@ _=>String::new()};
                 &tap("Exit practice", "stoppractice"),
             ) + &html
         }
-        serde_json::to_string(&(html, index, &self.page, &self.msg, self.d.light)).unwrap()
+        serde_json::to_string(&(
+            html,
+            index,
+            &self.page,
+            &self.msg,
+            self.d.light,
+            self.game,
+            self.real.is_some(),
+        ))
+        .unwrap()
     }
 }
 fn spacer() -> String {
